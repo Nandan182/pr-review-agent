@@ -55,3 +55,24 @@ def test_workflow_has_no_expression_interpolation_in_run_lines() -> None:
         stripped = line.strip()
         if stripped.startswith("run:"):
             assert "${{" not in stripped, f"Untrusted expression inside run line: {stripped}"
+
+
+def test_tests_workflow_is_minimal_and_sha_pinned() -> None:
+    tests_workflow = WORKFLOW_PATH.parent / "tests.yml"
+    content = tests_workflow.read_text(encoding="utf-8")
+    lines = content.splitlines()
+    assert "permissions: {}" in lines
+    assert "contents: read" in content
+    assert "pull-requests: write" not in content
+    assert "pull_request_target" not in content
+    assert "persist-credentials: false" in content
+    assert "requirements-dev.txt" in content
+    assert "python -m pytest -v" in content
+    uses_refs = [
+        line.strip().split("uses:", 1)[1].split("#", 1)[0].strip()
+        for line in lines
+        if line.strip().startswith("uses:")
+    ]
+    assert len(uses_refs) >= 2
+    for ref in uses_refs:
+        assert _SHA_PIN_RE.fullmatch(ref), f"Action not pinned to 40-char SHA: {ref}"

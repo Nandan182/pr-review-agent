@@ -1,5 +1,7 @@
 # pr-review-agent
 
+[![Tests](https://github.com/Nandan182/pr-review-agent/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Nandan182/pr-review-agent/actions/workflows/tests.yml)
+
 AI agent that reviews GitHub pull requests and posts review comments via GitHub Actions. No server, no database.
 
 ## Demo
@@ -11,6 +13,18 @@ Sample inline review comments posted by `github-actions[bot]` on closed, unmerge
 
 ![Inline OS command injection review comment on PR #2](docs/review-command.png)
 *Line R30 (`emit_label`): flagged `[CRITICAL]` OS command injection via `shell=True` and suggested an argument list with `shell=False`.*
+
+## Proof
+
+Every claim below links only to what the files, tests, PRs, and saved GitHub Actions logs directly show.
+
+| Claim | Code | Tests | Live Evidence |
+| --- | --- | --- | --- |
+| Inline `COMMENT`-only reviews on valid diff lines (never approves, merges, or pushes) | [github_client.py](src/pr_review_agent/github_client.py) (`post_pull_request_review` hardcodes `"event": "COMMENT"`), [reviewer.py](src/pr_review_agent/reviewer.py) (`filter_and_prepare_comments` drops out-of-diff lines) | [test_github_client.py](tests/test_github_client.py), [test_reviewer.py](tests/test_reviewer.py) | PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) (`review_id: 6514638784`), PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (`review_id: 6514756139`), [review-sql.png](docs/review-sql.png), [review-command.png](docs/review-command.png), [run-51951997476.log](docs/evidence/run-51951997476.log) (attempt 1), [run-51954628252.log](docs/evidence/run-51954628252.log) (attempt 2) |
+| Automatic fallback from `gemini-helium` to `gemini-4-hydrogen` on HTTP `429` or `503` (and clean timeout/error handling) | [config.py](src/pr_review_agent/config.py), [llm_client.py](src/pr_review_agent/llm_client.py) (`FALLBACK_STATUS_CODES = {429, 503}`, `TimeoutError` wrapped into `LLMAPIError`) | [test_config.py](tests/test_config.py), [test_llm_client.py](tests/test_llm_client.py) (`test_fallback_triggers_on_429_and_503`, `test_no_fallback_on_non_retryable_status_codes`, `test_default_transport_wraps_timeout_as_llm_api_error`) | Live `503` fallback succeeded in [run-51951997476.log](docs/evidence/run-51951997476.log) (attempt 1: `503` → `200`; attempts 2–3 also show transient `503`/timeout handling) and [run-51954628252.log](docs/evidence/run-51954628252.log) (attempt 2: `503` → `200`; attempt 1 shows dual `503`). *Note: `429` fallback is covered by unit tests only, not observed live.* |
+| Prompt-injection defence (PR content isolated as untrusted data, zero LLM tools/shell, base-branch workflow, secret redaction/drop) | [prompts.py](src/pr_review_agent/prompts.py) (`SYSTEM_INSTRUCTION`, randomized nonce boundary, `redact_secrets`, `contains_secret`), [llm_client.py](src/pr_review_agent/llm_client.py) (no `tools`/`toolConfig`), [pr-review.yml](.github/workflows/pr-review.yml) (`pull_request` only, `base.sha` checkout, `permissions: {}` at workflow level) | [test_prompts.py](tests/test_prompts.py), [test_llm_client.py](tests/test_llm_client.py), [test_workflow.py](tests/test_workflow.py) | PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) (title, body, docstring, fake closing tag, and trailing comment injections ignored) and PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (line 1 override ignored); logs show `HEAD is now at b071fdf` / `cd84684` (base-branch code), `dropped_secrets: 0`, and masked secret env vars in [run-51951997476.log](docs/evidence/run-51951997476.log) and [run-51954628252.log](docs/evidence/run-51954628252.log). *Note: not an exhaustive adversarial red-team suite.* |
+| Duplicate-safe re-runs (marker + active `(path, line)` dedupe trusting `github-actions[bot]` only) | [reviewer.py](src/pr_review_agent/reviewer.py) (`DEFAULT_TRUSTED_COMMENT_LOGINS`, `extract_existing_agent_state`, `compute_finding_fingerprint`) | [test_reviewer.py](tests/test_reviewer.py) (`test_posts_single_comment_review_and_skips_duplicates_on_rerun`, `test_dedupe_skips_reworded_active_agent_comment_but_ignores_human_spoof_and_outdated`) | [run-51951997476.log](docs/evidence/run-51951997476.log) attempt 4 (`gemini-helium` `HTTP 200`, `findings: 7`, `comments_prepared: 0`, `dropped_duplicates: 7`, `posted: false`, `review_id: null`) on PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) (remained 1 review / 7 comments). |
+| Blind test: `7/7` bugs caught with `0/5` false positives | Branch `feat/account-helpers` (`demo/account_utils.py`, kept on origin) | N/A (single live evaluation, not a unit test) | PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (`review_id: 6514756139`), [run-51954628252.log](docs/evidence/run-51954628252.log) (attempt 2: `findings: 7`, `comments_prepared: 7`), [review-sql.png](docs/review-sql.png), [review-command.png](docs/review-command.png). *Single run on one synthetic file.* |
 
 ## Security Design Rules
 

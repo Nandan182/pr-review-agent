@@ -98,6 +98,14 @@ No secrets, tokens, or credentials belong in this file.
 ### Pending
 - Optional: move `GEMINI_API_KEY` to a dedicated GitHub Environment to satisfy `zizmor`'s auditor-only `secrets-outside-env` warning.
 
+## 2026-12-26 — Proof Section, Saved Evidence Logs & Tests CI Workflow
+
+### Done
+- Saved sanitized, ANSI-stripped relevant log lines for all attempts of runs `51951997476` (attempts 1–4) and `51954628252` (attempts 1–2) to `docs/evidence/run-51951997476.log` and `docs/evidence/run-51954628252.log`.
+- Added `.github/workflows/tests.yml` running `pytest` on `push` to `main`, with `permissions: {}` at workflow level, `contents: read` at job level, SHA-pinned actions (`v7.0.1` checkout, `v7.1.0` setup-python), `persist-credentials: false`, and pinned `requirements-dev.txt`.
+- Added `Tests` workflow badge and `## Proof` table to `README.md` mapping all 5 claims strictly to files, tests, PRs, screenshots, and saved logs (explicitly noting where coverage is unit-test-only such as `429` fallback, and that `7/7` with `0/5` FP is one run on one file).
+- Extended `tests/test_workflow.py` to cover `.github/workflows/tests.yml` (minimal `contents: read`, SHA-pinned actions, pinned `requirements-dev.txt`).
+
 ## 2026-12-26 — Demo Screenshots in README & Closing Demo PR #2
 
 ### Done
