@@ -1,4 +1,4 @@
-"""Read-only GitHub REST API client for fetching PR metadata and diffs (Phase 2)."""
+"""Comment-only GitHub REST API client for reading PRs and posting a single review."""
 
 from __future__ import annotations
 
@@ -6,14 +6,17 @@ import json
 import re
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from pr_review_agent import __version__
+from pr_review_agent.diff_parser import is_safe_repo_path
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
 _MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+_REQUIRED_COMMENT_KEYS = frozenset({"path", "line", "side", "body"})
 
 TransportFn = Callable[[urllib.request.Request, int], tuple[int, bytes]]
 
@@ -75,7 +78,10 @@ def validate_repo_and_pr(repo: str, pr_number: int) -> None:
 
 
 class GitHubClient:
-    """Minimal read-only GitHub REST client. Never approves, merges, pushes, or comments in Phase 2."""
+    """Minimal GitHub REST client: reads PR data and posts COMMENT reviews only.
+
+    Never approves, requests changes, merges, or pushes code.
+    """
 
     def __init__(
         self,
@@ -90,7 +96,16 @@ class GitHubClient:
         self._timeout_seconds = timeout_seconds
         self._transport = transport or _default_transport
 
-    def _get_json(self, path: str) -> Any:
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        if method not in ("GET", "POST"):
+            raise ValueError("Only GET and POST requests are allowed")
+
         url = f"{self._api_base}{path}"
         headers = {
             "Accept": "application/vnd.github+json",
@@ -100,7 +115,12 @@ class GitHubClient:
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
 
-        request = urllib.request.Request(url, headers=headers, method="GET")
+        encoded: bytes | None = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            encoded = json.dumps(payload).encode("utf-8")
+
+        request = urllib.request.Request(url, data=encoded, headers=headers, method=method)
         status, raw_body = self._transport(request, self._timeout_seconds)
         if status < 200 or status >= 300:
             raise GitHubAPIError(f"GitHub API request failed with HTTP {status}")
@@ -109,6 +129,9 @@ class GitHubClient:
             return json.loads(raw_body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise GitHubAPIError("GitHub API returned invalid JSON") from exc
+
+    def _get_json(self, path: str) -> Any:
+        return self._request_json("GET", path)
 
     def fetch_pull_request(self, repo: str, pr_number: int) -> PullRequestMetadata:
         """Fetch pull request metadata from the GitHub REST API."""
@@ -155,3 +178,86 @@ class GitHubClient:
             if len(payload) < per_page:
                 break
         return files
+
+    def list_pull_request_review_comments(
+        self,
+        repo: str,
+        pr_number: int,
+        *,
+        max_pages: int = 10,
+        per_page: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Fetch paginated inline review comments currently on the PR."""
+        validate_repo_and_pr(repo, pr_number)
+        if max_pages < 1 or per_page < 1 or per_page > 100:
+            raise ValueError("Invalid pagination bounds")
+
+        comments: list[dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            payload = self._get_json(
+                f"/repos/{repo}/pulls/{pr_number}/comments?per_page={per_page}&page={page}"
+            )
+            if not isinstance(payload, list):
+                raise GitHubAPIError("Unexpected PR review comments payload from GitHub API")
+            for item in payload:
+                if isinstance(item, dict):
+                    comments.append(item)
+            if len(payload) < per_page:
+                break
+        return comments
+
+    def post_pull_request_review(
+        self,
+        repo: str,
+        pr_number: int,
+        *,
+        commit_id: str,
+        body: str,
+        comments: Sequence[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Post a single COMMENT review with inline comments.
+
+        Event is strictly hardcoded to 'COMMENT'; approvals and change requests are disallowed.
+        """
+        validate_repo_and_pr(repo, pr_number)
+        if not _COMMIT_SHA_RE.fullmatch(commit_id):
+            raise ValueError("commit_id must be a valid lowercase hex SHA")
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError("Review body must be a non-empty string")
+        if not comments:
+            raise ValueError("At least one inline comment is required to post a review")
+
+        validated_comments: list[dict[str, Any]] = []
+        for idx, comment in enumerate(comments):
+            if not isinstance(comment, dict) or set(comment.keys()) != _REQUIRED_COMMENT_KEYS:
+                raise ValueError(f"Inline comment #{idx} must contain exactly path, line, side, body")
+            path = comment["path"]
+            line = comment["line"]
+            side = comment["side"]
+            comment_body = comment["body"]
+            if not isinstance(path, str) or not is_safe_repo_path(path):
+                raise ValueError(f"Inline comment #{idx} has invalid path")
+            if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+                raise ValueError(f"Inline comment #{idx} has invalid line number")
+            if side != "RIGHT":
+                raise ValueError(f"Inline comment #{idx} side must be 'RIGHT'")
+            if not isinstance(comment_body, str) or not comment_body.strip():
+                raise ValueError(f"Inline comment #{idx} body must be non-empty")
+            validated_comments.append(
+                {"path": path, "line": line, "side": "RIGHT", "body": comment_body}
+            )
+
+        payload: dict[str, Any] = {
+            "commit_id": commit_id,
+            "event": "COMMENT",
+            "body": body,
+            "comments": validated_comments,
+        }
+        response = self._request_json(
+            "POST",
+            f"/repos/{repo}/pulls/{pr_number}/reviews",
+            payload=payload,
+        )
+        if not isinstance(response, dict):
+            raise GitHubAPIError("Unexpected create-review response from GitHub API")
+        return response

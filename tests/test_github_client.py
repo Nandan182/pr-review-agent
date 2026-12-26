@@ -1,4 +1,4 @@
-"""Unit tests for the read-only GitHub REST API client."""
+"""Unit tests for the comment-only GitHub REST API client."""
 
 from __future__ import annotations
 
@@ -49,6 +49,83 @@ def test_fetch_pr_and_paginated_files_uses_get_only() -> None:
     assert len(files) == 101
     assert files[-1]["filename"] == "src/last.py"
     assert all(req.get_method() == "GET" for req in seen_requests)
+
+
+def test_list_review_comments_paginates() -> None:
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        assert req.get_method() == "GET"
+        assert "/pulls/7/comments" in req.full_url
+        if req.full_url.endswith("&page=1"):
+            return 200, json.dumps([{"id": 1, "path": "a.py", "line": 2, "body": "hi"}]).encode("utf-8")
+        raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    client = GitHubClient(transport=fake_transport)
+    comments = client.list_pull_request_review_comments("owner/repo", 7)
+    assert len(comments) == 1
+    assert comments[0]["path"] == "a.py"
+
+
+def test_post_review_hardcodes_comment_event_and_validates_inputs() -> None:
+    captured: list[urllib.request.Request] = []
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        captured.append(req)
+        return 200, json.dumps({"id": 999}).encode("utf-8")
+
+    client = GitHubClient(token="tok", transport=fake_transport)
+    resp = client.post_pull_request_review(
+        "owner/repo",
+        5,
+        commit_id="a" * 40,
+        body="Summary",
+        comments=[{"path": "src/a.py", "line": 10, "side": "RIGHT", "body": "Issue"}],
+    )
+
+    assert resp["id"] == 999
+    assert len(captured) == 1
+    req = captured[0]
+    assert req.get_method() == "POST"
+    assert req.full_url.endswith("/repos/owner/repo/pulls/5/reviews")
+    payload = json.loads(req.data.decode("utf-8"))  # type: ignore[union-attr]
+    assert payload["event"] == "COMMENT"
+    assert payload["commit_id"] == "a" * 40
+    assert payload["comments"] == [{"path": "src/a.py", "line": 10, "side": "RIGHT", "body": "Issue"}]
+
+
+def test_post_review_rejects_invalid_inputs() -> None:
+    client = GitHubClient(transport=lambda req, timeout: (200, b"{}"))
+    valid_comment = {"path": "src/a.py", "line": 1, "side": "RIGHT", "body": "Note"}
+
+    with pytest.raises(ValueError):
+        client.post_pull_request_review("owner/repo", 1, commit_id="not-a-sha", body="S", comments=[valid_comment])
+    with pytest.raises(ValueError):
+        client.post_pull_request_review("owner/repo", 1, commit_id="a" * 40, body=" ", comments=[valid_comment])
+    with pytest.raises(ValueError):
+        client.post_pull_request_review("owner/repo", 1, commit_id="a" * 40, body="S", comments=[])
+    with pytest.raises(ValueError):
+        client.post_pull_request_review(
+            "owner/repo",
+            1,
+            commit_id="a" * 40,
+            body="S",
+            comments=[{"path": "../x.py", "line": 1, "side": "RIGHT", "body": "Note"}],
+        )
+    with pytest.raises(ValueError):
+        client.post_pull_request_review(
+            "owner/repo",
+            1,
+            commit_id="a" * 40,
+            body="S",
+            comments=[{"path": "src/a.py", "line": 1, "side": "LEFT", "body": "Note"}],
+        )
+    with pytest.raises(ValueError):
+        client.post_pull_request_review(
+            "owner/repo",
+            1,
+            commit_id="a" * 40,
+            body="S",
+            comments=[{"path": "src/a.py", "line": True, "side": "RIGHT", "body": "Note"}],
+        )
 
 
 def test_github_error_does_not_leak_token_or_body() -> None:

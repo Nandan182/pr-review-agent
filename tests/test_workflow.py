@@ -1,0 +1,54 @@
+"""Static security checks on the GitHub Actions pull_request workflow."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+WORKFLOW_PATH = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "pr-review.yml"
+_SHA_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
+
+
+def test_workflow_exists_and_uses_pull_request_only() -> None:
+    content = WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "pull_request:" in content
+    assert "pull_request_target" not in content
+
+
+def test_workflow_permissions_are_minimal() -> None:
+    lines = WORKFLOW_PATH.read_text(encoding="utf-8").splitlines()
+    idx = lines.index("permissions:")
+    perm_lines: list[str] = []
+    for line in lines[idx + 1 :]:
+        if not line.strip() or not line.startswith(" "):
+            break
+        perm_lines.append(line.strip())
+    assert perm_lines == ["contents: read", "pull-requests: write"]
+
+
+def test_workflow_pins_all_actions_to_full_commit_shas() -> None:
+    uses_refs: list[str] = []
+    for line in WORKFLOW_PATH.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("uses:"):
+            ref = stripped.split("uses:", 1)[1].split("#", 1)[0].strip()
+            uses_refs.append(ref)
+    assert len(uses_refs) >= 2
+    for ref in uses_refs:
+        assert _SHA_PIN_RE.fullmatch(ref), f"Action not pinned to 40-char SHA: {ref}"
+
+
+def test_workflow_checks_out_base_sha_without_credentials() -> None:
+    content = WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "ref: ${{ github.event.pull_request.base.sha }}" in content
+    assert "persist-credentials: false" in content
+    assert "head.sha" not in content
+    assert "head.repo.full_name == github.repository" in content
+    assert "draft == false" in content
+
+
+def test_workflow_has_no_expression_interpolation_in_run_lines() -> None:
+    for line in WORKFLOW_PATH.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("run:"):
+            assert "${{" not in stripped, f"Untrusted expression inside run line: {stripped}"

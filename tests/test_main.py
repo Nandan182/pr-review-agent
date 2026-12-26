@@ -1,0 +1,107 @@
+"""Unit tests for the CLI entry point."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from pr_review_agent.main import main
+from pr_review_agent.reviewer import ReviewOutput
+
+
+def _write_event(tmp_path: Path, payload: dict[str, object]) -> str:
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps(payload), encoding="utf-8")
+    return str(event_file)
+
+
+def test_skips_missing_gemini_api_key_cleanly(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["--repo", "Nandan182/pr-review-agent", "--pr", "1"], env={})
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "skipped"
+    assert data["reason"] == "missing_gemini_api_key"
+    assert data["posted"] is False
+
+
+def test_skips_fork_pr_from_event_payload(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    event_path = _write_event(
+        tmp_path,
+        {
+            "repository": {"full_name": "Nandan182/pr-review-agent"},
+            "pull_request": {
+                "number": 12,
+                "draft": False,
+                "head": {"repo": {"full_name": "attacker/pr-review-agent", "fork": True}},
+                "base": {"repo": {"full_name": "Nandan182/pr-review-agent", "fork": False}},
+            },
+        },
+    )
+    code = main([], env={"GITHUB_EVENT_PATH": event_path, "GEMINI_API_KEY": "fake-key"})
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "skipped"
+    assert data["reason"] == "fork_pr"
+
+
+def test_skips_draft_pr_from_event_payload(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    event_path = _write_event(
+        tmp_path,
+        {
+            "repository": {"full_name": "Nandan182/pr-review-agent"},
+            "pull_request": {
+                "number": 13,
+                "draft": True,
+                "head": {"repo": {"full_name": "Nandan182/pr-review-agent", "fork": False}},
+                "base": {"repo": {"full_name": "Nandan182/pr-review-agent", "fork": False}},
+            },
+        },
+    )
+    code = main([], env={"GITHUB_EVENT_PATH": event_path, "GEMINI_API_KEY": "fake-key"})
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "skipped"
+    assert data["reason"] == "draft_pr"
+
+
+def test_requires_github_token_when_posting(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(
+        ["--repo", "Nandan182/pr-review-agent", "--pr", "1"],
+        env={"GEMINI_API_KEY": "fake-key"},
+    )
+    assert code == 2
+    assert "GITHUB_TOKEN" in capsys.readouterr().err
+
+
+def test_dry_run_calls_reviewer_with_post_comments_false(capsys: pytest.CaptureFixture[str]) -> None:
+    fake_output = ReviewOutput(
+        repo="Nandan182/pr-review-agent",
+        pr_number=5,
+        model_used="gemini-helium",
+        fallback_used=False,
+        thinking_level="medium",
+        findings=(),
+        prepared_comments=(),
+        included_files=("src/a.py",),
+        skipped_files=(),
+        total_diff_bytes=42,
+        truncated=False,
+        posted=False,
+        review_id=None,
+    )
+    with patch("pr_review_agent.main.review_pull_request", return_value=fake_output) as mocked:
+        code = main(
+            ["--repo", "Nandan182/pr-review-agent", "--pr", "5", "--dry-run"],
+            env={"GEMINI_API_KEY": "super-secret-never-print"},
+        )
+
+    assert code == 0
+    assert mocked.call_args.kwargs["post_comments"] is False
+    out = capsys.readouterr().out
+    assert "super-secret-never-print" not in out
+    data = json.loads(out)
+    assert data["status"] == "ok"
+    assert data["posted"] is False

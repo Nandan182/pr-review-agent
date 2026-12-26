@@ -1,42 +1,55 @@
-"""End-to-end Phase 2 orchestration tests using mocked GitHub and Gemini APIs."""
+"""End-to-end Phase 2 & 3 orchestration tests using mocked GitHub and Gemini APIs."""
 
 from __future__ import annotations
 
 import json
 import urllib.request
+from typing import Any
 
 from pr_review_agent.config import Config
 from pr_review_agent.github_client import GitHubClient
-from pr_review_agent.llm_client import GeminiClient
-from pr_review_agent.reviewer import review_pull_request
+from pr_review_agent.llm_client import GeminiClient, ReviewFinding
+from pr_review_agent.reviewer import (
+    compute_finding_fingerprint,
+    filter_and_prepare_comments,
+    review_pull_request,
+)
 
 
-def test_review_pull_request_mocked_end_to_end_never_posts_comments() -> None:
+def _pr_meta() -> bytes:
+    return json.dumps(
+        {
+            "title": "Add auth helper",
+            "body": "Simple helper",
+            "base": {"sha": "b" * 40},
+            "head": {"sha": "a" * 40},
+            "html_url": "https://github.com/Nandan182/pr-review-agent/pull/9",
+        }
+    ).encode("utf-8")
+
+
+def _pr_files() -> bytes:
+    return json.dumps(
+        [
+            {"filename": "uv.lock", "status": "modified", "patch": "@@ -1 +1 @@\n+lock"},
+            {"filename": "logo.png", "status": "added", "patch": None},
+            {
+                "filename": "src/auth.py",
+                "status": "modified",
+                "patch": "@@ -1,1 +1,2 @@\n def check(a, b):\n+    return a == b",
+            },
+        ]
+    ).encode("utf-8")
+
+
+def test_review_pull_request_mocked_end_to_end_dry_run_never_posts() -> None:
     gh_methods: list[str] = []
 
     def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
         gh_methods.append(req.get_method())
         if req.full_url.endswith("/pulls/9"):
-            return 200, json.dumps(
-                {
-                    "title": "Add auth helper",
-                    "body": "Simple helper",
-                    "base": {"sha": "b" * 40},
-                    "head": {"sha": "h" * 40},
-                    "html_url": "https://github.com/Nandan182/pr-review-agent/pull/9",
-                }
-            ).encode("utf-8")
-        return 200, json.dumps(
-            [
-                {"filename": "uv.lock", "status": "modified", "patch": "@@ -1 +1 @@\n+lock"},
-                {"filename": "logo.png", "status": "added", "patch": None},
-                {
-                    "filename": "src/auth.py",
-                    "status": "modified",
-                    "patch": "@@ -1,1 +1,2 @@\n def check(a, b):\n+    return a == b",
-                },
-            ]
-        ).encode("utf-8")
+            return 200, _pr_meta()
+        return 200, _pr_files()
 
     def fake_gemini(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
         findings = [
@@ -46,6 +59,13 @@ def test_review_pull_request_mocked_end_to_end_never_posts_comments() -> None:
                 "severity": "medium",
                 "issue": "Non-constant-time token comparison.",
                 "fix": "Use hmac.compare_digest(a, b).",
+            },
+            {
+                "file": "src/auth.py",
+                "line": 99,
+                "severity": "low",
+                "issue": "Line outside diff hunk should be dropped.",
+                "fix": "Ignore.",
             },
             {
                 "file": "src/not_in_diff.py",
@@ -65,9 +85,11 @@ def test_review_pull_request_mocked_end_to_end_never_posts_comments() -> None:
         config,
         github_client=GitHubClient(transport=fake_gh),
         llm_client=GeminiClient(config, transport=fake_gemini),
+        post_comments=False,
     )
 
     assert gh_methods == ["GET", "GET"]
+    assert output.posted is False
     assert output.model_used == "gemini-helium"
     assert output.fallback_used is False
     assert output.thinking_level == "medium"
@@ -76,6 +98,133 @@ def test_review_pull_request_mocked_end_to_end_never_posts_comments() -> None:
     assert len(output.findings) == 1
     assert output.findings[0].file == "src/auth.py"
     assert output.findings[0].line == 2
+    assert output.dropped_out_of_diff == 2
+
+
+def test_posts_single_comment_review_and_skips_duplicates_on_rerun() -> None:
+    posted_reviews: list[dict[str, Any]] = []
+    stored_comments: list[dict[str, Any]] = []
+    fake_secret = "ghp_" + "S" * 30
+
+    def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if req.get_method() == "GET" and req.full_url.endswith("/pulls/9"):
+            return 200, _pr_meta()
+        if req.get_method() == "GET" and "/pulls/9/files" in req.full_url:
+            return 200, _pr_files()
+        if req.get_method() == "GET" and "/pulls/9/comments" in req.full_url:
+            return 200, json.dumps(stored_comments).encode("utf-8")
+        if req.get_method() == "POST" and req.full_url.endswith("/pulls/9/reviews"):
+            payload = json.loads(req.data.decode("utf-8"))  # type: ignore[union-attr]
+            posted_reviews.append(payload)
+            stored_comments.extend(payload["comments"])
+            return 200, json.dumps({"id": 501}).encode("utf-8")
+        raise AssertionError(f"Unexpected call: {req.get_method()} {req.full_url}")
+
+    def fake_gemini(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        findings = [
+            {
+                "file": "src/auth.py",
+                "line": 2,
+                "severity": "high",
+                "issue": f"Non-constant-time comparison leaking {fake_secret}.",
+                "fix": "Use hmac.compare_digest(a, b).",
+            },
+            {
+                "file": "src/auth.py",
+                "line": 2,
+                "severity": "high",
+                "issue": f"Non-constant-time comparison leaking {fake_secret}.",
+                "fix": "Use hmac.compare_digest(a, b).",
+            },
+            {
+                "file": "src/auth.py",
+                "line": 50,
+                "severity": "low",
+                "issue": "Not in diff.",
+                "fix": "Drop.",
+            },
+        ]
+        body = {"candidates": [{"content": {"parts": [{"text": json.dumps(findings)}]}}]}
+        return 200, json.dumps(body).encode("utf-8")
+
+    config = Config(gemini_api_key="fake-key-only", github_token="fake-gh-tok-12345")
+    gh = GitHubClient(token=config.github_token, transport=fake_gh)
+    llm = GeminiClient(config, transport=fake_gemini)
+
+    # Run 1: posts exactly ONE review with ONE redacted inline comment
+    out1 = review_pull_request(
+        "Nandan182/pr-review-agent",
+        9,
+        config,
+        github_client=gh,
+        llm_client=llm,
+        post_comments=True,
+    )
+    assert out1.posted is True
+    assert out1.review_id == 501
+    assert out1.dropped_out_of_diff == 1
+    assert out1.dropped_duplicates == 1
+    assert len(posted_reviews) == 1
+    assert posted_reviews[0]["event"] == "COMMENT"
+    assert posted_reviews[0]["commit_id"] == "a" * 40
+    assert len(posted_reviews[0]["comments"]) == 1
+    posted_body = posted_reviews[0]["comments"][0]["body"]
+    assert fake_secret not in posted_body
+    assert "[REDACTED]" in posted_body
+    assert "<!-- pr-review-agent:fp=" in posted_body
+
+    # Run 2 (re-run with exact same output): posts NOTHING
+    out2 = review_pull_request(
+        "Nandan182/pr-review-agent",
+        9,
+        config,
+        github_client=gh,
+        llm_client=llm,
+        post_comments=True,
+    )
+    assert out2.posted is False
+    assert out2.review_id is None
+    assert out2.dropped_duplicates == 2
+    assert len(posted_reviews) == 1
+
+
+def test_dedupe_skips_reworded_active_agent_comment_but_ignores_human_and_outdated() -> None:
+    fp = compute_finding_fingerprint("src/auth.py", 2, "Original issue wording")
+    existing = [
+        {"path": "src/auth.py", "line": 2, "body": f"Old note\n<!-- pr-review-agent:fp={fp} -->"},
+        {"path": "src/auth.py", "line": 3, "body": "Human comment without agent marker"},
+        {"path": "src/auth.py", "line": None, "body": "<!-- pr-review-agent:fp=aaaaaaaaaaaaaaaaaaaaaaaa -->"},
+    ]
+    findings = [
+        ReviewFinding("src/auth.py", 2, "medium", "Reworded same line issue", "Fix it."),
+        ReviewFinding("src/auth.py", 3, "low", "New finding on human-commented line", "Fix 3."),
+        ReviewFinding("src/auth.py", 4, "info", "Fresh line", "Fix 4."),
+    ]
+
+    prepared, out_of_diff, secrets_dropped, dupes, capped = filter_and_prepare_comments(
+        findings,
+        valid_lines_by_file={"src/auth.py": frozenset({2, 3, 4})},
+        existing_comments=existing,
+    )
+    assert [c.line for c in prepared] == [3, 4]
+    assert out_of_diff == 0
+    assert secrets_dropped == 0
+    assert dupes == 1
+    assert capped == 0
+
+
+def test_skips_finding_when_file_path_contains_secret() -> None:
+    secret_val = "my-runtime-secret-token"
+    findings = [
+        ReviewFinding(f"src/{secret_val}.py", 2, "low", "Issue", "Fix"),
+    ]
+    prepared, _, secrets_dropped, _, _ = filter_and_prepare_comments(
+        findings,
+        valid_lines_by_file={f"src/{secret_val}.py": frozenset({2})},
+        extra_secrets=(secret_val,),
+    )
+    assert prepared == ()
+    assert secrets_dropped == 1
 
 
 def test_skips_gemini_call_when_all_files_filtered_out() -> None:
@@ -100,9 +249,11 @@ def test_skips_gemini_call_when_all_files_filtered_out() -> None:
         config,
         github_client=GitHubClient(transport=fake_gh),
         llm_client=GeminiClient(config, transport=fake_gemini),
+        post_comments=True,
     )
 
     assert llm_called is False
     assert output.findings == ()
     assert output.included_files == ()
+    assert output.posted is False
     assert len(output.skipped_files) == 1

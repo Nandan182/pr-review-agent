@@ -59,6 +59,14 @@ def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
     return redacted
 
 
+def contains_secret(text: str, extra_secrets: Sequence[str] = ()) -> bool:
+    """Return True if text appears to contain a known secret pattern or runtime secret."""
+    for secret_value in extra_secrets:
+        if secret_value and len(secret_value) >= 8 and secret_value in text:
+            return True
+    return any(pattern.search(text) is not None for pattern in _SECRET_PATTERNS)
+
+
 def _neutralize_boundary(text: str, boundary: str) -> str:
     return text.replace(boundary, "[DELIMITER_REMOVED]")
 

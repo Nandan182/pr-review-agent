@@ -70,4 +70,32 @@ No secrets, tokens, or credentials belong in this file.
 - Sent `GEMINI_API_KEY` via the `x-goog-api-key` header rather than `?key=` query string to prevent accidental leakage in URLs or logs.
 
 ### What failed / blocked
-- Live API verification against the user's Gemini API key could not run because no `GEMINI_API_KEY` is currently set in `.env` (0 bytes), process env, or Windows user env.
+- Live API verification originally blocked because `.env` was empty; resolved once the user saved `GEMINI_API_KEY` in `.env` (see Phase 3 entry below).
+
+## 2026-12-26 — Phase 3: Comment Posting, Deduplication, CLI, Workflow & Live Probe
+
+### Live Gemini probe (key never printed)
+- `gemini-helium`: `HTTP 200`, `modelVersion=gemini-helium`.
+- `gemini-4-hydrogen`: initial 45s probe hit `TimeoutError`; retry with 90s timeout returned `HTTP 200`, `modelVersion=gemini-4-hydrogen` (`elapsed=42.3s`).
+- Decision: bumped `DEFAULT_TIMEOUT_SECONDS` from `30` to `90` so `gemini-4-hydrogen` calls with `medium` thinking do not time out prematurely (fits comfortably inside the 5-minute workflow timeout).
+
+### Done
+- Audited commit `29a15fc` (no `.venv`, `.env`, or real secrets) and pushed it to `origin/main` (`50c67c1..29a15fc`).
+- Fetched verified release commit SHAs from GitHub API:
+  - `actions/checkout` `v7.0.1` → `3d3c42e5aac5ba805825da76410c181273ba90b1`
+  - `actions/setup-python` `v7.1.0` → `6d4fd22b20465ccc0f7354476588e8df7c9ca0e0`
+- Updated `src/pr_review_agent/prompts.py` with `contains_secret()` defense-in-depth detection.
+- Updated `src/pr_review_agent/github_client.py` with `list_pull_request_review_comments()` and `post_pull_request_review()` (strictly hardcoded `event: "COMMENT"`, validates lowercase hex `commit_id`, exact comment keys, `side == "RIGHT"`, safe paths, non-bool positive line numbers).
+- Updated `src/pr_review_agent/reviewer.py` to:
+  - validate findings and drop any `(file, line)` not present in the diff's `new_lines`,
+  - redact secrets and drop any finding/comment if a secret remains or appears in `file`,
+  - deduplicate within a run and across re-runs using embedded `<!-- pr-review-agent:fp=... -->` markers plus active `(path, line)` locations from prior agent comments (ignores unrelated human comments and outdated comments with `line: null`),
+  - post at most ONE `COMMENT` review with inline comments (skips posting if zero comments remain).
+- Added `src/pr_review_agent/main.py` CLI entry point supporting `GITHUB_EVENT_PATH` and `--repo`/`--pr`/`--dry-run`; skips draft PRs, fork PRs, and missing `GEMINI_API_KEY` cleanly with exit `0`; outputs safe JSON summary only. Added `[project.scripts]` entry in `pyproject.toml`.
+- Added `.github/workflows/pr-review.yml`: `pull_request` only (`opened`, `synchronize`, `reopened`; never `pull_request_target`), minimal permissions (`contents: read`, `pull-requests: write`), concurrency cancellation per PR, skips fork/draft PRs, SHA-pinned actions, checks out `github.event.pull_request.base.sha` with `persist-credentials: false`, zero `${{ }}` expressions inside `run:`.
+- Added/updated tests in `tests/test_github_client.py`, `tests/test_reviewer.py`, `tests/test_main.py`, and `tests/test_workflow.py`.
+
+### Pending
+- Confirm whether to push Phase 3 commit to `origin/main`.
+- Configure `GEMINI_API_KEY` as a GitHub Actions repository secret (never commit it) and test on a real non-fork PR.
+- Security audit phase: clone/run `grim-prompter` threat model outside repo, run `gitleaks`/static checks, review findings, fix Critical/High, rescan.

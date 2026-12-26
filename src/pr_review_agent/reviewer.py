@@ -1,19 +1,46 @@
-"""Phase 2 orchestration: fetch diff, filter/cap, review with Gemini, return strict findings."""
+"""PR review orchestration: validate findings, filter diff lines and secrets, dedupe, post one review."""
 
 from __future__ import annotations
 
+import hashlib
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from pr_review_agent.config import Config
 from pr_review_agent.diff_parser import SkippedFile, filter_and_cap_files
 from pr_review_agent.github_client import GitHubClient
 from pr_review_agent.llm_client import GeminiClient, ReviewFinding
-from pr_review_agent.prompts import build_review_prompt
+from pr_review_agent.prompts import build_review_prompt, contains_secret, redact_secrets
+
+_MARKER_PREFIX = "<!-- pr-review-agent:fp="
+_MARKER_RE = re.compile(r"<!--\s*pr-review-agent:fp=([0-9a-f]{16,64})\s*-->")
+_MAX_COMMENTS_PER_REVIEW = 50
+
+
+@dataclass(frozen=True)
+class PreparedInlineComment:
+    """Validated, redacted, deduplicated inline review comment ready for GitHub."""
+
+    path: str
+    line: int
+    severity: str
+    body: str
+    fingerprint: str
+
+    def to_github_comment(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "line": self.line,
+            "side": "RIGHT",
+            "body": self.body,
+        }
 
 
 @dataclass(frozen=True)
 class ReviewOutput:
-    """Structured review output without posting comments to GitHub."""
+    """Structured review output and posting summary."""
 
     repo: str
     pr_number: int
@@ -21,10 +48,166 @@ class ReviewOutput:
     fallback_used: bool
     thinking_level: str
     findings: tuple[ReviewFinding, ...]
+    prepared_comments: tuple[PreparedInlineComment, ...]
     included_files: tuple[str, ...]
     skipped_files: tuple[SkippedFile, ...]
     total_diff_bytes: int
     truncated: bool
+    dropped_out_of_diff: int = 0
+    dropped_secrets: int = 0
+    dropped_duplicates: int = 0
+    dropped_capped: int = 0
+    posted: bool = False
+    review_id: int | None = None
+
+
+def compute_finding_fingerprint(path: str, line: int, issue: str) -> str:
+    """Return a deterministic fingerprint for deduplicating findings across re-runs."""
+    normalized_issue = " ".join(issue.lower().split())
+    raw = f"{path}\n{line}\n{normalized_issue}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
+def format_inline_comment_body(finding: ReviewFinding, fingerprint: str) -> str:
+    """Format a validated finding as a concise GitHub inline comment with a dedupe marker."""
+    label = finding.severity.upper()
+    return (
+        f"**[{label}]** {finding.issue}\n\n"
+        f"**Suggested fix:** {finding.fix}\n\n"
+        f"{_MARKER_PREFIX}{fingerprint} -->"
+    )
+
+
+def format_review_summary(
+    *,
+    comment_count: int,
+    model_used: str,
+    fallback_used: bool,
+    thinking_level: str,
+    skipped_files_count: int,
+    truncated: bool,
+) -> str:
+    """Build a concise, secret-free summary body for the single PR review."""
+    fallback_note = " (fallback)" if fallback_used else ""
+    trunc_note = " Some files were omitted due to size or file caps." if truncated else ""
+    plural = "comment" if comment_count == 1 else "comments"
+    return (
+        f"Automated AI code review posted {comment_count} inline {plural} "
+        f"(model: `{model_used}`{fallback_note}, thinking: `{thinking_level}`, "
+        f"skipped files: {skipped_files_count}).{trunc_note}\n\n"
+        "<!-- pr-review-agent:summary -->"
+    )
+
+
+def extract_existing_agent_state(
+    existing_comments: Sequence[dict[str, Any]],
+) -> tuple[set[str], set[tuple[str, int]]]:
+    """Extract fingerprints and active (path, line) locations from prior agent comments."""
+    fingerprints: set[str] = set()
+    active_locations: set[tuple[str, int]] = set()
+
+    for comment in existing_comments:
+        if not isinstance(comment, dict):
+            continue
+        body = comment.get("body")
+        if not isinstance(body, str):
+            continue
+        matches = _MARKER_RE.findall(body)
+        if not matches:
+            continue
+        fingerprints.update(matches)
+        path = comment.get("path")
+        line = comment.get("line")
+        if isinstance(path, str) and not isinstance(line, bool) and isinstance(line, int) and line >= 1:
+            active_locations.add((path, line))
+
+    return fingerprints, active_locations
+
+
+def filter_and_prepare_comments(
+    findings: Sequence[ReviewFinding],
+    *,
+    valid_lines_by_file: dict[str, frozenset[int]],
+    existing_comments: Sequence[dict[str, Any]] = (),
+    extra_secrets: Sequence[str] = (),
+    max_comments: int = _MAX_COMMENTS_PER_REVIEW,
+) -> tuple[tuple[PreparedInlineComment, ...], int, int, int, int]:
+    """Validate lines against the diff, filter secrets, dedupe, and format inline comments.
+
+    Returns (prepared_comments, dropped_out_of_diff, dropped_secrets, dropped_duplicates, dropped_capped).
+    """
+    existing_fps, existing_active_locs = extract_existing_agent_state(existing_comments)
+    seen_fps: set[str] = set()
+    seen_keys: set[tuple[str, int, str]] = set()
+
+    prepared: list[PreparedInlineComment] = []
+    dropped_out_of_diff = 0
+    dropped_secrets = 0
+    dropped_duplicates = 0
+    dropped_capped = 0
+
+    for finding in findings:
+        allowed_lines = valid_lines_by_file.get(finding.file)
+        if allowed_lines is None or finding.line not in allowed_lines:
+            dropped_out_of_diff += 1
+            continue
+
+        if contains_secret(finding.file, extra_secrets=extra_secrets):
+            dropped_secrets += 1
+            continue
+
+        redacted_issue = redact_secrets(finding.issue, extra_secrets=extra_secrets)
+        redacted_fix = redact_secrets(finding.fix, extra_secrets=extra_secrets)
+        if contains_secret(redacted_issue, extra_secrets=extra_secrets) or contains_secret(
+            redacted_fix, extra_secrets=extra_secrets
+        ):
+            dropped_secrets += 1
+            continue
+
+        clean_finding = ReviewFinding(
+            file=finding.file,
+            line=finding.line,
+            severity=finding.severity,
+            issue=redacted_issue,
+            fix=redacted_fix,
+        )
+        fp = compute_finding_fingerprint(clean_finding.file, clean_finding.line, clean_finding.issue)
+        dedupe_key = (
+            clean_finding.file,
+            clean_finding.line,
+            " ".join(clean_finding.issue.lower().split()),
+        )
+        if (
+            fp in existing_fps
+            or fp in seen_fps
+            or dedupe_key in seen_keys
+            or (clean_finding.file, clean_finding.line) in existing_active_locs
+        ):
+            dropped_duplicates += 1
+            continue
+
+        body = format_inline_comment_body(clean_finding, fp)
+        if contains_secret(body, extra_secrets=extra_secrets):
+            dropped_secrets += 1
+            continue
+
+        if len(prepared) >= max_comments:
+            dropped_capped += 1
+            continue
+
+        seen_fps.add(fp)
+        seen_keys.add(dedupe_key)
+        prepared.append(
+            PreparedInlineComment(
+                path=clean_finding.file,
+                line=clean_finding.line,
+                severity=clean_finding.severity,
+                body=body,
+                fingerprint=fp,
+            )
+        )
+
+    return tuple(prepared), dropped_out_of_diff, dropped_secrets, dropped_duplicates, dropped_capped
 
 
 def review_pull_request(
@@ -34,8 +217,9 @@ def review_pull_request(
     *,
     github_client: GitHubClient | None = None,
     llm_client: GeminiClient | None = None,
+    post_comments: bool = False,
 ) -> ReviewOutput:
-    """Run an end-to-end read-only PR review and return validated findings (does not post comments)."""
+    """Run a PR review, validate/filter/dedupe findings, and optionally post ONE COMMENT review."""
     gh = github_client or GitHubClient(
         api_base=config.github_api_base,
         token=config.github_token,
@@ -61,6 +245,7 @@ def review_pull_request(
             fallback_used=False,
             thinking_level=config.gemini_thinking_level,
             findings=(),
+            prepared_comments=(),
             included_files=(),
             skipped_files=filtered.skipped,
             total_diff_bytes=0,
@@ -71,8 +256,53 @@ def review_pull_request(
     prompt = build_review_prompt(metadata, filtered, extra_secrets=extra_secrets)
     result = llm.review(prompt)
 
-    allowed_paths = set(included_files)
-    scoped_findings = tuple(f for f in result.findings if f.file in allowed_paths)
+    valid_lines_by_file = {item.filename: item.new_lines for item in filtered.files}
+    scoped_findings = tuple(
+        f
+        for f in result.findings
+        if f.file in valid_lines_by_file and f.line in valid_lines_by_file[f.file]
+    )
+
+    existing_comments: list[dict[str, Any]] = []
+    if post_comments:
+        existing_comments = gh.list_pull_request_review_comments(repo, pr_number)
+
+    prepared, dropped_out_of_diff, dropped_secrets, dropped_duplicates, dropped_capped = (
+        filter_and_prepare_comments(
+            result.findings,
+            valid_lines_by_file=valid_lines_by_file,
+            existing_comments=existing_comments,
+            extra_secrets=extra_secrets,
+        )
+    )
+
+    posted = False
+    review_id: int | None = None
+    if post_comments and prepared:
+        summary_body = format_review_summary(
+            comment_count=len(prepared),
+            model_used=result.model_used,
+            fallback_used=result.fallback_used,
+            thinking_level=result.thinking_level,
+            skipped_files_count=len(filtered.skipped),
+            truncated=filtered.truncated,
+        )
+        if contains_secret(summary_body, extra_secrets=extra_secrets):
+            summary_body = redact_secrets(summary_body, extra_secrets=extra_secrets)
+        if contains_secret(summary_body, extra_secrets=extra_secrets):
+            raise RuntimeError("Refusing to post review summary containing a potential secret")
+
+        response = gh.post_pull_request_review(
+            repo,
+            pr_number,
+            commit_id=metadata.head_sha,
+            body=summary_body,
+            comments=[c.to_github_comment() for c in prepared],
+        )
+        posted = True
+        raw_id = response.get("id")
+        if not isinstance(raw_id, bool) and isinstance(raw_id, int):
+            review_id = raw_id
 
     return ReviewOutput(
         repo=repo,
@@ -81,8 +311,15 @@ def review_pull_request(
         fallback_used=result.fallback_used,
         thinking_level=result.thinking_level,
         findings=scoped_findings,
+        prepared_comments=prepared,
         included_files=included_files,
         skipped_files=filtered.skipped,
         total_diff_bytes=filtered.total_bytes,
         truncated=filtered.truncated,
+        dropped_out_of_diff=dropped_out_of_diff,
+        dropped_secrets=dropped_secrets,
+        dropped_duplicates=dropped_duplicates,
+        dropped_capped=dropped_capped,
+        posted=posted,
+        review_id=review_id,
     )
