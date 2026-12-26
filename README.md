@@ -2,6 +2,16 @@
 
 AI agent that reviews GitHub pull requests and posts review comments via GitHub Actions. No server, no database.
 
+## Demo
+
+Sample inline review comments posted by `github-actions[bot]` on closed, unmerged blind test PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (`demo/account_utils.py`, fake values only). *Note: these results are from one run on one test file (`7/7` bugs caught, `0/5` clean functions flagged, prompt injection ignored) and are not a general benchmark.*
+
+![Inline SQL injection review comment on PR #2](docs/review-sql.png)
+*Line R17 (`lookup_account`): flagged `[CRITICAL]` SQL injection via f-string interpolation and suggested a parameterized `?` query.*
+
+![Inline OS command injection review comment on PR #2](docs/review-command.png)
+*Line R30 (`emit_label`): flagged `[CRITICAL]` OS command injection via `shell=True` and suggested an argument list with `shell=False`.*
+
 ## Security Design Rules
 
 - PR diff, title, description, and comments are treated as untrusted data, never instructions.

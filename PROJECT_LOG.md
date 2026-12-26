@@ -96,8 +96,14 @@ No secrets, tokens, or credentials belong in this file.
 - Added/updated tests in `tests/test_github_client.py`, `tests/test_reviewer.py`, `tests/test_main.py`, and `tests/test_workflow.py`.
 
 ### Pending
-- Optional: decide whether to close blind demo PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) after reviewing (left open and unmerged).
 - Optional: move `GEMINI_API_KEY` to a dedicated GitHub Environment to satisfy `zizmor`'s auditor-only `secrets-outside-env` warning.
+
+## 2026-12-26 — Demo Screenshots in README & Closing Demo PR #2
+
+### Done
+- Visually inspected `docs/review-sql.png` (51.6 KB) and `docs/review-command.png` (44.5 KB) — both open cleanly and contain no secrets or personal information.
+- Added `## Demo` section to `README.md` with both screenshots, short captions, link to PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2), and explicit caveat that the result is from one run on one test file.
+- Closed PR #2 without merging; kept both demo branches (`demo/planted-bugs-and-injection` and `feat/account-helpers`).
 
 ## 2026-12-26 — Blind Demo PR #2 Evaluation (No Hints + Clean Controls)
 
