@@ -1,0 +1,13 @@
+[project]
+name = "pr-review-agent"
+version = "0.1.0"
+description = "AI pull request review agent that posts comments via GitHub Actions."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra --strict-markers --strict-config"
