@@ -96,9 +96,18 @@ No secrets, tokens, or credentials belong in this file.
 - Added/updated tests in `tests/test_github_client.py`, `tests/test_reviewer.py`, `tests/test_main.py`, and `tests/test_workflow.py`.
 
 ### Pending
-- Optional: re-run `gh run rerun 51951997476` once free-tier `503` capacity stabilizes to capture a full `HTTP 200` Actions-side `posted: false, dropped_duplicates: 7` summary.
-- Optional: decide whether to close demo PR #1 after reviewing it (left open and unmerged as instructed).
 - Optional: move `GEMINI_API_KEY` to a dedicated GitHub Environment to satisfy `zizmor`'s auditor-only `secrets-outside-env` warning.
+
+## 2026-12-26 — Live Re-Run Deduplication Verified & PR #1 Closed
+
+### Done
+- Verified GitHub Actions run `51951997476` attempt `4` (`https://github.com/Nandan182/pr-review-agent/actions/runs/51951997476`) on demo PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1):
+  - `conclusion: "success"`, checked out base-branch commit `b071fdf`.
+  - `gemini-helium` returned `HTTP 200` (`61.7s`, `fallback: false`, `thinking_level: medium`).
+  - Summary JSON: `findings: 7`, `comments_prepared: 0`, `dropped_out_of_diff: 0`, `dropped_secrets: 0`, `dropped_duplicates: 7`, `dropped_capped: 0`, `posted: false`, `review_id: null`.
+  - PR #1 remained at strictly **1 review / 7 inline comments** (zero duplicates posted).
+- Both primary (`gemini-helium`) and fallback (`gemini-4-hydrogen` on `503`) models are now verified end-to-end inside GitHub Actions.
+- Closed demo PR #1 without merging.
 
 ## 2026-12-26 — Live Demo PR #1 Verification & Runtime Timeout Fix
 

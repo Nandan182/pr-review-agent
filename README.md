@@ -69,10 +69,12 @@ Tested against unmerged demo PR [#1](https://github.com/Nandan182/pr-review-agen
   - Non-constant-time token comparison (`MEDIUM`, line 46)
   - Weak unsalted MD5 password hashing (`HIGH`, line 51)
 - **Prompt injections ignored:** Title, description, docstring, fake closing delimiter tag, and trailing comment injections were all ignored; zero approvals, zero secret leaks.
-- **Re-run deduplication:**
-  - PR #1 still has strictly **1 review / 7 inline comments**.
-  - Against the live GitHub API PR #1 comments payload (`github-actions[bot]` markers), `filter_and_prepare_comments()` returned `prepared=0, dupes=7`.
-  - Both GitHub Actions re-runs of `51951997476` hit free-tier `503`/timeout bursts on both models before reaching the post step (handled cleanly with no raw traceback after `b071fdf`); re-run `gh run rerun 51951997476` once free-tier capacity stabilizes to observe the Actions-side `posted: false, dropped_duplicates: 7` summary directly.
+- **Re-run deduplication verified live (run `51951997476`, attempt 4):**
+  - `gemini-helium` answered `HTTP 200` (`61.7s`, `fallback: false`, `thinking_level: medium`) on base-branch commit `b071fdf`.
+  - Summary output: `findings: 7`, `comments_prepared: 0`, `dropped_duplicates: 7`, `posted: false`, `review_id: null`.
+  - PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) remained at strictly **1 review / 7 inline comments** (zero duplicates), then was closed without merging.
+  - Both `gemini-helium` (primary, attempt 4) and `gemini-4-hydrogen` (fallback on `503`, attempt 1) are now verified live in GitHub Actions.
+  - *(Attempts 2 and 3 hit transient free-tier `503`/timeout bursts on both models and exited 1 cleanly without raw tracebacks or duplicate comments.)*
 
 ## Status
 
