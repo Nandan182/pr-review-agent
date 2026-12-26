@@ -164,3 +164,33 @@ def test_missing_api_key_fails_cleanly() -> None:
     client = GeminiClient(Config(), transport=lambda req, timeout: (200, b"{}"))
     with pytest.raises(LLMAPIError, match="GEMINI_API_KEY"):
         client.review("prompt")
+
+
+def test_default_transport_wraps_timeout_as_llm_api_error() -> None:
+    from unittest.mock import MagicMock, patch
+
+    from pr_review_agent.llm_client import _default_transport
+
+    req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/x:generateContent", method="POST")
+    fake_opener = MagicMock()
+    fake_opener.open.side_effect = TimeoutError("The read operation timed out")
+    with patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener):
+        with pytest.raises(LLMAPIError, match="timeout"):
+            _default_transport(req, 5)
+
+
+def test_attempt_logging_never_leaks_api_key(capsys: pytest.CaptureFixture[str]) -> None:
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if "gemini-helium" in req.full_url:
+            return 503, b"overloaded"
+        return 200, _gemini_ok_body("[]")
+
+    client = GeminiClient(_make_config(), transport=fake_transport)
+    client.review("prompt")
+    err = capsys.readouterr().err
+    assert "fake-gemini-key-test-only" not in err
+    lines = [json.loads(line) for line in err.strip().splitlines()]
+    assert [(l["model"], l["status"], l["fallback"]) for l in lines] == [
+        ("gemini-helium", 503, False),
+        ("gemini-4-hydrogen", 200, True),
+    ]

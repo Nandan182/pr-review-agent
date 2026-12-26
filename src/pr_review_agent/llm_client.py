@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -99,8 +101,8 @@ def _default_transport(request: urllib.request.Request, timeout: int) -> tuple[i
     except urllib.error.HTTPError as exc:
         body = exc.read(4096) if exc.fp is not None else b""
         return int(exc.code), body
-    except urllib.error.URLError as exc:
-        raise LLMAPIError("Network error while calling Gemini API") from exc
+    except (TimeoutError, OSError, urllib.error.URLError) as exc:
+        raise LLMAPIError("Network error or timeout while calling Gemini API") from exc
 
 
 def build_generate_content_payload(
@@ -255,6 +257,20 @@ class GeminiClient:
         )
         return self._transport(request, self._config.request_timeout_seconds)
 
+    def _log_attempt(self, model: str, status: int, elapsed_s: float, *, fallback: bool) -> None:
+        print(
+            json.dumps(
+                {
+                    "event": "llm_attempt",
+                    "model": model,
+                    "status": status,
+                    "elapsed_s": round(elapsed_s, 1),
+                    "fallback": fallback,
+                }
+            ),
+            file=sys.stderr,
+        )
+
     def review(self, prompt: str) -> LLMReviewResult:
         """Send a review prompt to Gemini, falling back only on 429 or 503."""
         primary = self._config.gemini_model
@@ -262,11 +278,15 @@ class GeminiClient:
         model_used = primary
         fallback_used = False
 
+        t0 = time.monotonic()
         status, raw_body = self._call_model(primary, prompt)
+        self._log_attempt(primary, status, time.monotonic() - t0, fallback=False)
         if status in FALLBACK_STATUS_CODES and fallback and fallback != primary:
             model_used = fallback
             fallback_used = True
+            t1 = time.monotonic()
             status, raw_body = self._call_model(fallback, prompt)
+            self._log_attempt(fallback, status, time.monotonic() - t1, fallback=True)
 
         if status < 200 or status >= 300:
             raise LLMAPIError(

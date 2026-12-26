@@ -65,8 +65,8 @@ def _default_transport(request: urllib.request.Request, timeout: int) -> tuple[i
     except urllib.error.HTTPError as exc:
         body = exc.read(4096) if exc.fp is not None else b""
         return int(exc.code), body
-    except urllib.error.URLError as exc:
-        raise GitHubAPIError("Network error while calling GitHub API") from exc
+    except (TimeoutError, OSError, urllib.error.URLError) as exc:
+        raise GitHubAPIError("Network error or timeout while calling GitHub API") from exc
 
 
 def validate_repo_and_pr(repo: str, pr_number: int) -> None:
