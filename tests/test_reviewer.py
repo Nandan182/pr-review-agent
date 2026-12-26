@@ -116,7 +116,8 @@ def test_posts_single_comment_review_and_skips_duplicates_on_rerun() -> None:
         if req.get_method() == "POST" and req.full_url.endswith("/pulls/9/reviews"):
             payload = json.loads(req.data.decode("utf-8"))  # type: ignore[union-attr]
             posted_reviews.append(payload)
-            stored_comments.extend(payload["comments"])
+            for c in payload["comments"]:
+                stored_comments.append({**c, "user": {"login": "github-actions[bot]"}})
             return 200, json.dumps({"id": 501}).encode("utf-8")
         raise AssertionError(f"Unexpected call: {req.get_method()} {req.full_url}")
 
@@ -188,25 +189,48 @@ def test_posts_single_comment_review_and_skips_duplicates_on_rerun() -> None:
     assert len(posted_reviews) == 1
 
 
-def test_dedupe_skips_reworded_active_agent_comment_but_ignores_human_and_outdated() -> None:
+def test_dedupe_skips_reworded_active_agent_comment_but_ignores_human_spoof_and_outdated() -> None:
     fp = compute_finding_fingerprint("src/auth.py", 2, "Original issue wording")
+    spoof_fp = compute_finding_fingerprint("src/auth.py", 5, "Real finding")
     existing = [
-        {"path": "src/auth.py", "line": 2, "body": f"Old note\n<!-- pr-review-agent:fp={fp} -->"},
-        {"path": "src/auth.py", "line": 3, "body": "Human comment without agent marker"},
-        {"path": "src/auth.py", "line": None, "body": "<!-- pr-review-agent:fp=aaaaaaaaaaaaaaaaaaaaaaaa -->"},
+        {
+            "path": "src/auth.py",
+            "line": 2,
+            "user": {"login": "github-actions[bot]"},
+            "body": f"Old note\n<!-- pr-review-agent:fp={fp} -->",
+        },
+        {
+            "path": "src/auth.py",
+            "line": 3,
+            "user": {"login": "reviewer-human"},
+            "body": "Human comment without agent marker",
+        },
+        {
+            "path": "src/auth.py",
+            "line": None,
+            "user": {"login": "github-actions[bot]"},
+            "body": "<!-- pr-review-agent:fp=aaaaaaaaaaaaaaaaaaaaaaaa -->",
+        },
+        {
+            "path": "src/auth.py",
+            "line": 5,
+            "user": {"login": "attacker"},
+            "body": f"Spoofed marker\n<!-- pr-review-agent:fp={spoof_fp} -->",
+        },
     ]
     findings = [
         ReviewFinding("src/auth.py", 2, "medium", "Reworded same line issue", "Fix it."),
         ReviewFinding("src/auth.py", 3, "low", "New finding on human-commented line", "Fix 3."),
         ReviewFinding("src/auth.py", 4, "info", "Fresh line", "Fix 4."),
+        ReviewFinding("src/auth.py", 5, "high", "Real finding", "Fix 5."),
     ]
 
     prepared, out_of_diff, secrets_dropped, dupes, capped = filter_and_prepare_comments(
         findings,
-        valid_lines_by_file={"src/auth.py": frozenset({2, 3, 4})},
+        valid_lines_by_file={"src/auth.py": frozenset({2, 3, 4, 5})},
         existing_comments=existing,
     )
-    assert [c.line for c in prepared] == [3, 4]
+    assert [c.line for c in prepared] == [3, 4, 5]
     assert out_of_diff == 0
     assert secrets_dropped == 0
     assert dupes == 1

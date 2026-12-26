@@ -17,12 +17,15 @@ def test_workflow_exists_and_uses_pull_request_only() -> None:
 
 def test_workflow_permissions_are_minimal() -> None:
     lines = WORKFLOW_PATH.read_text(encoding="utf-8").splitlines()
-    idx = lines.index("permissions:")
+    # Top-level permissions must grant nothing
+    assert "permissions: {}" in lines
+    # Job-level permissions must be strictly contents: read and pull-requests: write
+    job_perm_idx = next(i for i, line in enumerate(lines) if line.strip() == "permissions:" and line.startswith("    "))
     perm_lines: list[str] = []
-    for line in lines[idx + 1 :]:
-        if not line.strip() or not line.startswith(" "):
+    for line in lines[job_perm_idx + 1 :]:
+        if not line.strip() or not line.startswith("      "):
             break
-        perm_lines.append(line.strip())
+        perm_lines.append(line.split("#", 1)[0].strip())
     assert perm_lines == ["contents: read", "pull-requests: write"]
 
 

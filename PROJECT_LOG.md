@@ -96,6 +96,33 @@ No secrets, tokens, or credentials belong in this file.
 - Added/updated tests in `tests/test_github_client.py`, `tests/test_reviewer.py`, `tests/test_main.py`, and `tests/test_workflow.py`.
 
 ### Pending
-- Confirm whether to push Phase 3 commit to `origin/main`.
-- Configure `GEMINI_API_KEY` as a GitHub Actions repository secret (never commit it) and test on a real non-fork PR.
-- Security audit phase: clone/run `grim-prompter` threat model outside repo, run `gitleaks`/static checks, review findings, fix Critical/High, rescan.
+- Grant `workflow` scope to `gh` (`gh auth refresh -h github.com -s workflow`) so `b89409e` and Phase 4 commits can be pushed to `origin/main`.
+- Open demo PR with planted bugs and planted prompt injection (fake values only, never merged), verify Actions run, posted review, model used, injection resistance, and re-run deduplication.
+- Optional: decide whether to clone `https://github.com/jmanico/grim-prompter` outside the project for an additional threat-model pass (not cloned yet pending user approval).
+- Optional: move `GEMINI_API_KEY` to a dedicated GitHub Environment to satisfy `zizmor`'s auditor-only `secrets-outside-env` warning.
+
+## 2026-12-26 — Phase 4: Threat Model, Security Hardening & Free Scanners
+
+### Done
+- Confirmed on official sites/docs that `gitleaks` (MIT), `pip-audit` (OSS), `bandit` (Apache 2.0), `semgrep` Community Edition CLI (LGPL-2.1), and `zizmor` (OSS) are all free and open source.
+- Did **not** clone `grim-prompter` (user instructed to explain and ask first before installing any other tool/skill, including `grim-prompter`).
+- Wrote local threat model at `threat-model/THREAT_MODEL.md` (verified ignored by `.gitignore:226:threat-model/`).
+- Installed all 5 requested free scanners in an isolated scratch directory outside the repo (`pip-audit==2.10.1`, `bandit==1.9.4`, `semgrep==1.190.0`, `zizmor==1.33.1`, checksum-verified `gitleaks v8.30.1`).
+- Fixed 3 threat-model hardening issues:
+  - `src/pr_review_agent/config.py`: rejected `..` substrings in model names.
+  - `src/pr_review_agent/main.py`: failed closed (`skip_reason="fork_pr"`) when `head.repo` or `base.repo` is `None` or lacks `full_name` (e.g., deleted fork).
+  - `src/pr_review_agent/reviewer.py`: required comment `user.login` to be in `DEFAULT_TRUSTED_COMMENT_LOGINS` (`github-actions[bot]`) before honoring dedupe markers so PR authors cannot spoof HTML markers to suppress findings.
+- Fixed `zizmor --persona=pedantic` findings in `.github/workflows/pr-review.yml` (and updated `tests/test_workflow.py`):
+  - Set top-level `permissions: {}` and moved `contents: read` + `pull-requests: write` (with explanatory comment) to the `review` job.
+  - Added `name: Review pull request` to the `review` job.
+- Verification results after fixes:
+  - `pytest -q` → `58 passed in 0.45s`
+  - `gitleaks git . --redact=100` & `gitleaks dir` (tracked paths) → 0 leaks found
+  - `pip-audit -r requirements-dev.txt` → No known vulnerabilities found
+  - `bandit -r src -l -i` → 0 issues identified
+  - `semgrep scan --metrics=off --config p/python --config p/security-audit --config p/github-actions src .github` → 0 findings (211 rules, 9 files)
+  - `zizmor --offline --persona=pedantic .github/workflows/pr-review.yml` → 0 findings (1 suppressed: auditor-only `secrets-outside-env` because `GEMINI_API_KEY` is intentionally a repository secret).
+
+### Blocked / Failed
+- `git push origin main` for `b89409e` was rejected by GitHub: `refusing to allow an OAuth App to create or update workflow .github/workflows/pr-review.yml without workflow scope`.
+- Because `.github/workflows/pr-review.yml` could not be pushed to `origin/main` yet, the demo PR and live GitHub Actions review / re-run deduplication check are paused until the user grants `workflow` scope (or pushes `main` directly).

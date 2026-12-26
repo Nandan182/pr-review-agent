@@ -80,15 +80,20 @@ def resolve_target(
     if isinstance(head, dict) and isinstance(base, dict):
         head_repo = head.get("repo")
         base_repo = base.get("repo")
-        if isinstance(head_repo, dict) and isinstance(base_repo, dict):
-            head_full = head_repo.get("full_name")
-            base_full = base_repo.get("full_name")
-            if head_full != base_full or head_repo.get("fork") is True:
-                return EventTarget(
-                    repo=repo_name,
-                    pr_number=pr_number,  # type: ignore[arg-type]
-                    skip_reason="fork_pr",
-                )
+        if not isinstance(head_repo, dict) or not isinstance(base_repo, dict):
+            return EventTarget(
+                repo=repo_name,
+                pr_number=pr_number,  # type: ignore[arg-type]
+                skip_reason="fork_pr",
+            )
+        head_full = head_repo.get("full_name")
+        base_full = base_repo.get("full_name")
+        if not isinstance(head_full, str) or not isinstance(base_full, str) or head_full != base_full or head_repo.get("fork") is True:
+            return EventTarget(
+                repo=repo_name,
+                pr_number=pr_number,  # type: ignore[arg-type]
+                skip_reason="fork_pr",
+            )
 
     return EventTarget(repo=repo_name, pr_number=pr_number)  # type: ignore[arg-type]
 

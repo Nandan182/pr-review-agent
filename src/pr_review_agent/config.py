@@ -42,7 +42,7 @@ def _parse_positive_int(name: str, raw: str | None, default: int) -> int:
 
 def _validate_model_name(name: str, value: str) -> str:
     cleaned = value.strip()
-    if not _MODEL_NAME_RE.fullmatch(cleaned):
+    if not _MODEL_NAME_RE.fullmatch(cleaned) or ".." in cleaned:
         raise ConfigError(f"{name} contains invalid characters")
     return cleaned
 

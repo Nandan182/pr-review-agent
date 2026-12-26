@@ -56,7 +56,7 @@ def test_invalid_thinking_level_rejected(level: str) -> None:
         Config.from_env({"GEMINI_THINKING_LEVEL": level})
 
 
-@pytest.mark.parametrize("bad_model", ["../evil", "model?key=1", "model name", "a/b"])
+@pytest.mark.parametrize("bad_model", ["../evil", "foo..bar", "model?key=1", "model name", "a/b"])
 def test_invalid_model_name_rejected(bad_model: str) -> None:
     with pytest.raises(ConfigError):
         Config.from_env({"GEMINI_MODEL": bad_model})

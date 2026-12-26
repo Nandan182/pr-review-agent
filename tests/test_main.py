@@ -47,6 +47,26 @@ def test_skips_fork_pr_from_event_payload(tmp_path: Path, capsys: pytest.Capture
     assert data["reason"] == "fork_pr"
 
 
+def test_skips_deleted_fork_repo_from_event_payload(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    event_path = _write_event(
+        tmp_path,
+        {
+            "repository": {"full_name": "Nandan182/pr-review-agent"},
+            "pull_request": {
+                "number": 14,
+                "draft": False,
+                "head": {"repo": None},
+                "base": {"repo": {"full_name": "Nandan182/pr-review-agent", "fork": False}},
+            },
+        },
+    )
+    code = main([], env={"GITHUB_EVENT_PATH": event_path, "GEMINI_API_KEY": "fake-key"})
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "skipped"
+    assert data["reason"] == "fork_pr"
+
+
 def test_skips_draft_pr_from_event_payload(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     event_path = _write_event(
         tmp_path,

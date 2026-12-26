@@ -17,6 +17,7 @@ from pr_review_agent.prompts import build_review_prompt, contains_secret, redact
 _MARKER_PREFIX = "<!-- pr-review-agent:fp="
 _MARKER_RE = re.compile(r"<!--\s*pr-review-agent:fp=([0-9a-f]{16,64})\s*-->")
 _MAX_COMMENTS_PER_REVIEW = 50
+DEFAULT_TRUSTED_COMMENT_LOGINS: frozenset[str] = frozenset({"github-actions[bot]"})
 
 
 @dataclass(frozen=True)
@@ -101,13 +102,18 @@ def format_review_summary(
 
 def extract_existing_agent_state(
     existing_comments: Sequence[dict[str, Any]],
+    *,
+    trusted_logins: frozenset[str] = DEFAULT_TRUSTED_COMMENT_LOGINS,
 ) -> tuple[set[str], set[tuple[str, int]]]:
-    """Extract fingerprints and active (path, line) locations from prior agent comments."""
+    """Extract fingerprints and active (path, line) locations from trusted prior agent comments."""
     fingerprints: set[str] = set()
     active_locations: set[tuple[str, int]] = set()
 
     for comment in existing_comments:
         if not isinstance(comment, dict):
+            continue
+        user = comment.get("user")
+        if not isinstance(user, dict) or user.get("login") not in trusted_logins:
             continue
         body = comment.get("body")
         if not isinstance(body, str):
