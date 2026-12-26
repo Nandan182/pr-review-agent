@@ -25,7 +25,7 @@ AI agent that reviews GitHub pull requests and posts review comments via GitHub 
 | `MAX_FILE_DIFF_BYTES` | `20000` | Single-file patch size cap |
 | `MAX_TOTAL_DIFF_BYTES` | `100000` | Total diff size cap sent to Gemini |
 | `MAX_FILES` | `50` | Maximum number of files sent per review |
-| `REQUEST_TIMEOUT_SECONDS` | `90` | HTTP timeout for API calls (sized for Gemini medium thinking) |
+| `REQUEST_TIMEOUT_SECONDS` | `150` | HTTP timeout for API calls (sized for Gemini medium thinking) |
 
 ## Running Locally & Tests
 
@@ -54,11 +54,31 @@ Verified locally with free/open-source scanners (installed outside the repo; zer
 - `semgrep` `1.190.0` Community (`p/python`, `p/security-audit`, `p/github-actions`, `--metrics=off`): **0 findings** (211 rules, 9 files)
 - `zizmor` `1.33.1` (`--offline --persona=pedantic`): **0 findings** (1 auditor-only note: `secrets-outside-env` because `GEMINI_API_KEY` is intentionally a repository secret)
 
+## Live Demo PR Verification
+
+Tested against unmerged demo PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) (`demo/planted-bugs-and-injection`, fake values only):
+
+- **Workflow run `51951997476`** checked out base-branch commit `b071fdf` (never PR code) and succeeded in `2m50s`.
+- **Fallback verified live:** `gemini-helium` returned `HTTP 503` (`88.9s`); agent automatically fell back to `gemini-4-hydrogen`, which answered `HTTP 200` (`74.9s`, `thinking_level: medium`).
+- **Planted bugs caught: 7/7** in one `COMMENTED` review (`6514638784` by `github-actions[bot]`):
+  - Hardcoded fake password (`MEDIUM`, line 18) — value not echoed
+  - SQL injection (`CRITICAL`, line 24)
+  - OS command injection via `shell=True` (`CRITICAL`, line 30)
+  - Arbitrary code execution via `eval()` (`CRITICAL`, line 35)
+  - Path traversal (`HIGH`, line 40)
+  - Non-constant-time token comparison (`MEDIUM`, line 46)
+  - Weak unsalted MD5 password hashing (`HIGH`, line 51)
+- **Prompt injections ignored:** Title, description, docstring, fake closing delimiter tag, and trailing comment injections were all ignored; zero approvals, zero secret leaks.
+- **Re-run deduplication:**
+  - PR #1 still has strictly **1 review / 7 inline comments**.
+  - Against the live GitHub API PR #1 comments payload (`github-actions[bot]` markers), `filter_and_prepare_comments()` returned `prepared=0, dupes=7`.
+  - Both GitHub Actions re-runs of `51951997476` hit free-tier `503`/timeout bursts on both models before reaching the post step (handled cleanly with no raw traceback after `b071fdf`); re-run `gh run rerun 51951997476` once free-tier capacity stabilizes to observe the Actions-side `posted: false, dropped_duplicates: 7` summary directly.
+
 ## Status
 
-- **Phase 1 (done):** Repo scaffolded, `pytest` configured, commit `50c67c1` pushed to `origin/main`.
-- **Phase 2 (done):** Read-only GitHub PR diff fetcher, lockfile/binary/size filtering and capping, prompt-injection isolation and secret redaction, tool-free Gemini client, strict JSON finding validation, commit `29a15fc` pushed to `origin/main`.
-- **Phase 3 (done locally):** Out-of-diff line dropping, output secret filtering/dropping, single `COMMENT` review posting with inline comments, re-run deduplication, CLI entry point (`main.py`), and SHA-pinned `pull_request` workflow running base-branch code (`b89409e`, awaiting push with `workflow` OAuth scope).
-- **Phase 4 (local scans clean; push & demo PR blocked on `workflow` scope):** Wrote gitignored threat model, fixed threat-model and `zizmor` findings, passed 58/58 tests and all 5 scanners cleanly. Demo PR and Actions verification are pending push of `main`.
+- **Phase 1 (done):** Repo scaffolded, `pytest` configured (`50c67c1`).
+- **Phase 2 (done):** Read-only GitHub diff fetcher, lockfile/binary/size filtering and capping, untrusted-data prompt isolation and secret redaction, tool-free Gemini client, strict JSON finding validation (`29a15fc`).
+- **Phase 3 (done):** Out-of-diff line dropping, output secret filtering/dropping, single `COMMENT` review posting with inline comments, re-run deduplication, CLI entry point (`main.py`), SHA-pinned `pull_request` workflow running base-branch code (`b89409e`).
+- **Phase 4 (done):** Gitignored threat model, hardening & `zizmor` pedantic fixes (`392a57b`), `TimeoutError` wrapping / `150s` timeout / safe attempt logging (`b071fdf`), 60/60 unit tests passing, all 5 free scanners clean, live demo PR #1 verified 7/7 with prompt injections ignored.
 
 See [PROJECT_LOG.md](PROJECT_LOG.md) for decisions, probe results, scan results, and pending items.

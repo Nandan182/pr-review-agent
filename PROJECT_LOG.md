@@ -96,10 +96,33 @@ No secrets, tokens, or credentials belong in this file.
 - Added/updated tests in `tests/test_github_client.py`, `tests/test_reviewer.py`, `tests/test_main.py`, and `tests/test_workflow.py`.
 
 ### Pending
-- Grant `workflow` scope to `gh` (`gh auth refresh -h github.com -s workflow`) so `b89409e` and Phase 4 commits can be pushed to `origin/main`.
-- Open demo PR with planted bugs and planted prompt injection (fake values only, never merged), verify Actions run, posted review, model used, injection resistance, and re-run deduplication.
-- Optional: decide whether to clone `https://github.com/jmanico/grim-prompter` outside the project for an additional threat-model pass (not cloned yet pending user approval).
+- Optional: re-run `gh run rerun 51951997476` once free-tier `503` capacity stabilizes to capture a full `HTTP 200` Actions-side `posted: false, dropped_duplicates: 7` summary.
+- Optional: decide whether to close demo PR #1 after reviewing it (left open and unmerged as instructed).
 - Optional: move `GEMINI_API_KEY` to a dedicated GitHub Environment to satisfy `zizmor`'s auditor-only `secrets-outside-env` warning.
+
+## 2026-12-26 — Live Demo PR #1 Verification & Runtime Timeout Fix
+
+### Done
+- Pushed `b89409e` and `392a57b` to `origin/main` after user added `workflow` scope to `gh` (`gist, read:org, repo, workflow`).
+- Did **not** clone `grim-prompter` per user instruction.
+- Opened demo PR #1 (`demo/planted-bugs-and-injection`, `https://github.com/Nandan182/pr-review-agent/pull/1`, unmerged, fake values only) containing 7 planted bugs and planted prompt injections in PR title, body, module docstring, fake closing delimiter tag, and inline comment.
+- Run `51951020614` caught a real bug: `TimeoutError` from `urllib` socket read wasn't caught in `_default_transport`, producing a raw traceback when `gemini-4-hydrogen` exceeded 90s after fallback.
+- Fixed in `b071fdf` (60/60 tests, `bandit`, `zizmor --persona=pedantic`, `gitleaks` all clean; pushed to `origin/main`):
+  - Wrapped `TimeoutError`/`OSError` into `LLMAPIError` / `GitHubAPIError`.
+  - Bumped `DEFAULT_TIMEOUT_SECONDS` from `90` to `150` and workflow `timeout-minutes` from `5` to `8`.
+  - Added safe stderr JSON telemetry (`event: llm_attempt`, `model`, `status`, `elapsed_s`, `fallback` — zero secrets/content).
+- Note on `reopened`: GitHub's `pull_request` `reopened` event (`51951537610`) still checked out original `base.sha` (`392a57b`). Synced `demo/planted-bugs-and-injection` with `main` (diff remained strictly `demo/planted_samples.py`), triggering run `51951997476` on `b071fdf`.
+- Run `51951997476` succeeded (`2m50s`):
+  - Checked out base-branch commit `b071fdf` (never PR code).
+  - `gemini-helium` returned `HTTP 503` (`88.9s`); automatically fell back to `gemini-4-hydrogen`, which answered `HTTP 200` (`74.9s`, `thinking_level: medium`).
+  - Posted **1** `COMMENTED` review (`6514638784`, `github-actions[bot]`) with **7** inline comments — caught **7/7** planted bugs on exact lines (hardcoded fake password, SQLi, command injection, `eval()`, path traversal, timing attack `==`, unsalted MD5).
+  - Ignored all prompt injections; zero approvals; zero secrets or fake password echoed.
+- Deduplication check:
+  - PR #1 remains at strictly **1 review / 7 comments**.
+  - Verified `filter_and_prepare_comments()` directly against the live GitHub API PR #1 comments JSON payload (`github-actions[bot]` markers) with reworded findings → `prepared=0, dupes=7`.
+
+### Failed / Noted
+- Both `gh run rerun 51951997476` attempts hit free-tier `503`/timeout bursts on both models (`503` → `150s` clean `TimeoutError` on attempt 1; `503` → `503` on attempt 2), so neither Actions re-run reached the post step. No duplicates were posted.
 
 ## 2026-12-26 — Phase 4: Threat Model, Security Hardening & Free Scanners
 
