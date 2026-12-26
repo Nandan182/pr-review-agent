@@ -97,6 +97,7 @@ No secrets, tokens, or credentials belong in this file.
 
 ### Pending
 - Optional: move `GEMINI_API_KEY` to a dedicated GitHub Environment to satisfy `zizmor`'s auditor-only `secrets-outside-env` warning.
+- Marketplace Action repo created separately at `https://github.com/Nandan182/diff-fang` (pinned SHA `51e292ae5a6a1b9f0cc01c9f243f9661d26defd6`), verified from private test repo `Nandan182/pr-review-agent-action-test`; awaiting user approval before publishing a release.
 
 ## 2026-12-26 — Proof Section, Saved Evidence Logs & Tests CI Workflow
 
