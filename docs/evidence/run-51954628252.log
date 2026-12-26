@@ -1,0 +1,27 @@
+# GitHub Actions run 51954628252
+# Branch: feat/account-helpers
+# URL: https://github.com/Nandan182/pr-review-agent/actions/runs/51954628252
+# Total attempts: 2
+
+## Attempt 1 (job_id=160634071585, conclusion=failure, started=2026-12-26T13:30:21Z, completed=2026-12-26T13:32:04Z)
+2026-12-26T13:30:23.0549998Z HEAD is now at cd84684 docs: record live re-run dedupe pass and PR #1 closure
+2026-12-26T13:30:23.3125997Z   GITHUB_TOKEN: ***
+2026-12-26T13:30:23.3126389Z   GEMINI_API_KEY: ***
+2026-12-26T13:30:23.3126679Z   GEMINI_MODEL: gemini-helium
+2026-12-26T13:30:23.3127059Z   GEMINI_FALLBACK_MODEL: gemini-4-hydrogen
+2026-12-26T13:30:23.3127407Z   GEMINI_THINKING_LEVEL: medium
+2026-12-26T13:32:01.4611651Z {"event": "llm_attempt", "model": "gemini-helium", "status": 503, "elapsed_s": 97.1, "fallback": false}
+2026-12-26T13:32:01.7998165Z {"event": "llm_attempt", "model": "gemini-4-hydrogen", "status": 503, "elapsed_s": 0.3, "fallback": true}
+2026-12-26T13:32:01.7999002Z Review failed: Gemini API request for model 'gemini-4-hydrogen' failed with HTTP 503
+2026-12-26T13:32:01.8145718Z ##[error]Process completed with exit code 1.
+
+## Attempt 2 (job_id=160634872121, conclusion=success, started=2026-12-26T13:32:35Z, completed=2026-12-26T13:33:11Z)
+2026-12-26T13:32:37.3978761Z HEAD is now at cd84684 docs: record live re-run dedupe pass and PR #1 closure
+2026-12-26T13:32:37.6887351Z   GITHUB_TOKEN: ***
+2026-12-26T13:32:37.6888066Z   GEMINI_API_KEY: ***
+2026-12-26T13:32:37.6888620Z   GEMINI_MODEL: gemini-helium
+2026-12-26T13:32:37.6889344Z   GEMINI_FALLBACK_MODEL: gemini-4-hydrogen
+2026-12-26T13:32:37.6889970Z   GEMINI_THINKING_LEVEL: medium
+2026-12-26T13:32:43.5277189Z {"event": "llm_attempt", "model": "gemini-helium", "status": 503, "elapsed_s": 4.1, "fallback": false}
+2026-12-26T13:33:08.0137771Z {"event": "llm_attempt", "model": "gemini-4-hydrogen", "status": 200, "elapsed_s": 24.5, "fallback": true}
+2026-12-26T13:33:10.2473206Z {"status": "ok", "repo": "Nandan182/pr-review-agent", "pr_number": 2, "model_used": "gemini-4-hydrogen", "fallback_used": true, "thinking_level": "medium", "included_files": 1, "skipped_files": 0, "total_diff_bytes": 2139, "truncated": false, "findings": 7, "comments_prepared": 7, "dropped_out_of_diff": 0, "dropped_secrets": 0, "dropped_duplicates": 0, "dropped_capped": 0, "posted": true, "review_id": 6514756139}

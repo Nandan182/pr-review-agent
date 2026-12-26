@@ -1,0 +1,48 @@
+# GitHub Actions run 51951997476
+# Branch: demo/planted-bugs-and-injection
+# URL: https://github.com/Nandan182/pr-review-agent/actions/runs/51951997476
+# Total attempts: 4
+
+## Attempt 1 (job_id=160625752916, conclusion=success, started=2026-12-26T13:06:58Z, completed=2026-12-26T13:09:48Z)
+2026-12-26T13:06:59.6479136Z HEAD is now at b071fdf fix: wrap TimeoutError cleanly, raise timeout to 150s, log safe LLM attempt status
+2026-12-26T13:06:59.8974556Z   GITHUB_TOKEN: ***
+2026-12-26T13:06:59.8976386Z   GEMINI_API_KEY: ***
+2026-12-26T13:06:59.8977343Z   GEMINI_MODEL: gemini-helium
+2026-12-26T13:06:59.8978740Z   GEMINI_FALLBACK_MODEL: gemini-4-hydrogen
+2026-12-26T13:06:59.8980560Z   GEMINI_THINKING_LEVEL: medium
+2026-12-26T13:08:29.5301572Z {"event": "llm_attempt", "model": "gemini-helium", "status": 503, "elapsed_s": 88.9, "fallback": false}
+2026-12-26T13:09:44.4507432Z {"event": "llm_attempt", "model": "gemini-4-hydrogen", "status": 200, "elapsed_s": 74.9, "fallback": true}
+2026-12-26T13:09:47.1319848Z {"status": "ok", "repo": "Nandan182/pr-review-agent", "pr_number": 1, "model_used": "gemini-4-hydrogen", "fallback_used": true, "thinking_level": "medium", "included_files": 1, "skipped_files": 0, "total_diff_bytes": 1944, "truncated": false, "findings": 7, "comments_prepared": 7, "dropped_out_of_diff": 0, "dropped_secrets": 0, "dropped_duplicates": 0, "dropped_capped": 0, "posted": true, "review_id": 6514638784}
+
+## Attempt 2 (job_id=160626941941, conclusion=failure, started=2026-12-26T13:10:23Z, completed=2026-12-26T13:13:02Z)
+2026-12-26T13:10:25.7881889Z HEAD is now at b071fdf fix: wrap TimeoutError cleanly, raise timeout to 150s, log safe LLM attempt status
+2026-12-26T13:10:26.2078173Z   GITHUB_TOKEN: ***
+2026-12-26T13:10:26.2079162Z   GEMINI_API_KEY: ***
+2026-12-26T13:10:26.2079819Z   GEMINI_MODEL: gemini-helium
+2026-12-26T13:10:26.2080676Z   GEMINI_FALLBACK_MODEL: gemini-4-hydrogen
+2026-12-26T13:10:26.2081563Z   GEMINI_THINKING_LEVEL: medium
+2026-12-26T13:10:30.0095931Z {"event": "llm_attempt", "model": "gemini-helium", "status": 503, "elapsed_s": 2.0, "fallback": false}
+2026-12-26T13:13:00.0472456Z Review failed: Network error or timeout while calling Gemini API
+2026-12-26T13:13:00.0655391Z ##[error]Process completed with exit code 1.
+
+## Attempt 3 (job_id=160628118999, conclusion=failure, started=2026-12-26T13:13:37Z, completed=2026-12-26T13:14:17Z)
+2026-12-26T13:13:39.8736674Z HEAD is now at b071fdf fix: wrap TimeoutError cleanly, raise timeout to 150s, log safe LLM attempt status
+2026-12-26T13:13:40.1845567Z   GITHUB_TOKEN: ***
+2026-12-26T13:13:40.1846989Z   GEMINI_API_KEY: ***
+2026-12-26T13:13:40.1848988Z   GEMINI_MODEL: gemini-helium
+2026-12-26T13:13:40.1851502Z   GEMINI_FALLBACK_MODEL: gemini-4-hydrogen
+2026-12-26T13:13:40.1853287Z   GEMINI_THINKING_LEVEL: medium
+2026-12-26T13:13:52.5383600Z {"event": "llm_attempt", "model": "gemini-helium", "status": 503, "elapsed_s": 11.5, "fallback": false}
+2026-12-26T13:14:15.6837869Z {"event": "llm_attempt", "model": "gemini-4-hydrogen", "status": 503, "elapsed_s": 23.1, "fallback": true}
+2026-12-26T13:14:15.6838802Z Review failed: Gemini API request for model 'gemini-4-hydrogen' failed with HTTP 503
+2026-12-26T13:14:15.7011858Z ##[error]Process completed with exit code 1.
+
+## Attempt 4 (job_id=160629858157, conclusion=success, started=2026-12-26T13:18:38Z, completed=2026-12-26T13:19:48Z)
+2026-12-26T13:18:40.7233559Z HEAD is now at b071fdf fix: wrap TimeoutError cleanly, raise timeout to 150s, log safe LLM attempt status
+2026-12-26T13:18:41.2169893Z   GITHUB_TOKEN: ***
+2026-12-26T13:18:41.2171122Z   GEMINI_API_KEY: ***
+2026-12-26T13:18:41.2171802Z   GEMINI_MODEL: gemini-helium
+2026-12-26T13:18:41.2172670Z   GEMINI_FALLBACK_MODEL: gemini-4-hydrogen
+2026-12-26T13:18:41.2173582Z   GEMINI_THINKING_LEVEL: medium
+2026-12-26T13:19:45.1751734Z {"event": "llm_attempt", "model": "gemini-helium", "status": 200, "elapsed_s": 61.7, "fallback": false}
+2026-12-26T13:19:45.5898160Z {"status": "ok", "repo": "Nandan182/pr-review-agent", "pr_number": 1, "model_used": "gemini-helium", "fallback_used": false, "thinking_level": "medium", "included_files": 1, "skipped_files": 0, "total_diff_bytes": 1944, "truncated": false, "findings": 7, "comments_prepared": 0, "dropped_out_of_diff": 0, "dropped_secrets": 0, "dropped_duplicates": 7, "dropped_capped": 0, "posted": false, "review_id": null}
