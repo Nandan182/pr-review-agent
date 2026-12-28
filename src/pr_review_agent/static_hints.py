@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
+import subprocess  # nosec B404 - invokes pinned/allowlisted static analyzers only, shell=False
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -41,8 +41,10 @@ def _safe_relative_to_root(raw_path: str, root: Path) -> str | None:
 
 
 def _run_tool(args: list[str]) -> str | None:
+    if not args:
+        return None
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # nosec B603 - fixed argv list from shutil.which, shell=False, temp dir only
             args,
             capture_output=True,
             text=True,

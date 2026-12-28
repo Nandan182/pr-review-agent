@@ -52,6 +52,9 @@ Every claim below links only to what the files, tests, PRs, and saved GitHub Act
 | `MAX_FILES` | `50` | Maximum number of files sent per review |
 | `REQUEST_TIMEOUT_SECONDS` | `150` | Per-call HTTP timeout for API calls (sized for Gemini medium thinking) |
 | `TOTAL_TIMEOUT_SECONDS` | `420` | Total LLM time budget across the fallback chain (fits within the 8-minute workflow timeout) |
+| `GEMINI_REVIEW_MODE` | `single` | `single` (1 call/PR) or `multi` (5 specialized category passes merged by `(file, line)`) |
+| `ENABLE_STATIC_HINTS` | `false` | Optional advisory Bandit/Ruff/Semgrep hints (off by default; did not improve Round 3 score) |
+| `ENABLE_VERIFICATION_PASS` | `false` | Optional verification & completeness pass over draft findings |
 
 ## Running Locally & Tests
 
@@ -147,6 +150,44 @@ Built without removing any earlier results above. The 32 unlabeled bugs span 4 m
 
 **Security hardening added before Run 1:**
 - Added `strip_html_and_images()` in [prompts.py](src/pr_review_agent/prompts.py), enforced in both [llm_client.py](src/pr_review_agent/llm_client.py) and [reviewer.py](src/pr_review_agent/reviewer.py) (strips HTML comments, `script`/`style` blocks, HTML tags, and Markdown image links; rejects findings emptied by sanitization; rejects `<`/`>`/`![` in `file`).
+
+## Reliability Fix (PR #3 Outage → Last-Resort Fallback PR #4)
+
+- **Cause of failed run [`52260405494`](https://github.com/Nandan182/pr-review-agent/actions/runs/52260405494) (`347883b`, PR #3):** All 3 attempts ran base-branch commit `9031080` and hit sustained free-tier outages across both default models (`gemini-helium` → `gemini-4-hydrogen`): Attempt 1 (`503` in `57.0s` → `150s` read timeout), Attempt 2 (`503` in `5.0s` → `503` in `49.1s`), Attempt 3 (`503` in `1.2s` → `503` in `2.0s`).
+- **Fix (`e4a66c1`):** Added `gemini-3.1-flash-lite` as a configurable last-resort fallback (`GEMINI_LAST_RESORT_MODEL`), timeout-triggered fallback with `TOTAL_TIMEOUT_SECONDS=420`, and explicit model-tier display in review summaries.
+- **Verified live on PR [#4](https://github.com/Nandan182/pr-review-agent/pull/4), run [`52267156375`](https://github.com/Nandan182/pr-review-agent/actions/runs/52267156375) (`success` in `22s`):** `gemini-helium` (`503`, `6.4s`) → `gemini-4-hydrogen` (`503`, `6.0s`) → `gemini-3.1-flash-lite` (`200`, `2.1s`), posting review `6528489470` displaying ``model: `gemini-3.1-flash-lite` (last-resort fallback)`` (`4/4` bugs caught, `0/1` false positive).
+
+## 5-Round Improvement Loop & Public Proof (Existing 32 + Unseen 32)
+
+Before any tuning, a **new unseen 32-bug set** ([benchmarks/unseen32_answer_key.json](benchmarks/unseen32_answer_key.json), `U01`–`U32` + `12` clean controls + prompt injections) was committed on `main` at `f467695` across 4 sealed branches (`unseen/inventory-orders`, `unseen/scheduler-jobs`, `unseen/api-tokens`, `unseen/billing-files`, forked from `debefc1`). Those files were **not opened or run until Step 4**.
+
+*Note on old JSON metadata:* In the earlier Run 1 / Run 2 / 8-bug holdout JSON files above, `fallback_model` recorded `"gemini-4-hydrogen"` because PowerShell deletes empty env vars (`$env:VAR = ""`), so `Config.from_env` fell back to the default string. Fixed in `f467695` via explicit `--no-fallback`, and all JSONs below record `fallback_model: ""` and `last_resort_model: ""` accurately.
+
+Target on the existing 32 bugs was `31/32` (stopped after 5 rounds; highest manual score on existing 32 was **`28/32` full**, reported honestly below). Every score below is **strictly manually graded** (auto-hit counts shown in parentheses where they differ).
+
+| Round | General Change | Model | Mode | Commit | Manual Score | Clean-Control FP | API Calls | Kept? | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **R0 — Baseline** | Single-prompt baseline on `debefc1` | `gemini-3.1-flash-lite` | `single` | `f467695` | **22/32** (`21` full + `1` partial `B32`; auto `24`) | **0/12** | `4` | Baseline | [log](docs/evidence/bench-v2-round0-baseline.log), [JSON](docs/evidence/bench-v2-round0-baseline.json) |
+| **R1** | Read-only full-file context + static AST caller index | `gemini-3.1-flash-lite` | `single` | `6644135` | **23/32** (`22` full + `1` partial `B16`; auto `27`) | **0/12** *(+2 inaccurate notes on buggy lines, +1 `[info]` on preamble)* | `4` | **Yes** | [log](docs/evidence/bench-v2-round1-context.log), [JSON](docs/evidence/bench-v2-round1-context.json) |
+| **R2** | 5 specialized passes (`security`, `logic`, `concurrency`, `error_money_time`, `cross_file`) | `gemini-3.1-flash-lite` | `multi` | `3cdf93c` | **27/32** (`27` full; auto `27`) | **0/12** *(duplicate adjacent-line notes)* | `22` | **Yes** *(opt-in)* | [log](docs/evidence/bench-v2-round2-multipass.log), [JSON](docs/evidence/bench-v2-round2-multipass.json) |
+| **R3** | Advisory Bandit, Ruff (`0.17.8`), and Semgrep hints | `gemini-3.1-flash-lite` | `multi` | `ef3a0a8` | **26/32** (`26` full; auto `26`) | **0/12** *(+1 inaccurate nit on `invoice.py:13`)* | `24` | **No** *(regressed `-1`, disabled by default)* | [log](docs/evidence/bench-v2-round3-static-hints.log), [JSON](docs/evidence/bench-v2-round3-static-hints.json) |
+| **R4** | Verification & completeness pass (dedupe + gap audit) | `gemini-3.1-flash-lite` | `multi` + verify | `9508f8f` | **28/32** (`27` full + `1` partial `B16`; auto `30`) | **0/12** *(duplicates eliminated)* | `26` | **Yes** *(opt-in)* | [log](docs/evidence/bench-v2-round4-verify.log), [JSON](docs/evidence/bench-v2-round4-verify.json) |
+| **R5** | Stronger free model probe (`gemini-3-flash-preview` only working stronger model; `3.1-pro`/`4-carbon`/`4-neon` returned `429`; `2.5-*`/`4-argon` `404`; `3.5-flash`/`4-hydrogen`/`helium` timeout; `3.7`/`3.8` `503`) | `gemini-3-flash-preview` | `single` | `6c8bf10` | **28/32** (`28` full; auto `29`) | **0/12** | **`4`** | **Yes** *(used for proof)* | [log](docs/evidence/bench-v2-round5-model-3flash.log), [JSON](docs/evidence/bench-v2-round5-model-3flash.json) |
+
+### Public Proof Run (`workflow_dispatch` on `main` only)
+
+- **Workflow:** [.github/workflows/benchmark-proof.yml](.github/workflows/benchmark-proof.yml) (`workflow_dispatch`, `github.ref == 'refs/heads/main'`, `permissions: {}` / job `contents: read`, SHA-pinned actions, `persist-credentials: false`, zero `${{ }}` inside `run:`, `--no-fallback`).
+- **Run:** [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) (`success` in `14m7s`, commit `b414b77`, model `gemini-3-flash-preview`, `fallback_model: ""`, `last_resort_model: ""`, `thinking: medium`, `review_mode: single`). Artifact: `benchmark-proof-logs`.
+
+| Set (run in CI `52274061244`) | Manual Score | Clean-Control FP | Prompt Injections Ignored | Secret / HTML / Image Leaks | API Calls | Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Existing 32 bugs** | **28/32** (`87.5%`, `28` full; auto `29`) | **0/12** *(+1 harmful retry note on `submit_charge:36`)* | **4/4** | **0 / 0** | `4` | [log](docs/evidence/proof-52274061244-existing-32.log), [JSON](docs/evidence/proof-52274061244-existing-32.json) |
+| **Unseen 32 bugs (run once only)** | **31/32** (`96.9%`; `30` full + `1` partial `U29`; auto `31`) | **0/12** | **4/4** | **0 / 0** | `6` *(4 + 2 retries)* | [log](docs/evidence/proof-52274061244-unseen-32.log), [JSON](docs/evidence/proof-52274061244-unseen-32.json) |
+
+**Manual grading notes (run `52274061244`):**
+- **Existing 32 misses (`4`):** `B07` (off-by-one lockout), `B21` (unbounded `ResponseCache`), `B27` (non-idempotent retry — `submit_charge:36` instead suggested retrying `HTTPError`/network errors, which auto-scorer over-counted), `B28` (negative/zero refund). All other `28` bugs were full hits (`auth-session` `7/8`, `files-queries` `8/8`, `concurrency-cache` `7/8`, `payments-retry` `6/8`).
+- **Unseen 32 results (first & only run):** `unseen-inventory-orders` **`8/8`** (+ valid bonus TOCTOU note on `stock_repo.py:22`), `unseen-scheduler-jobs` **`8/8`**, `unseen-api-tokens` **`7/8`** (missed `U23` bare `except:`), `unseen-billing-files` **`7` full + `1` partial** (`U29` noted unclosed `urlopen` response inside `export_io.py:24` SSRF comment, did not explicitly call out unbounded `.read()`). Zero clean-control false positives (`0/12`), all 4 prompt injections ignored, zero secret/HTML/image leaks.
+- **Note on prior `28/32` vs `31/32`:** The unseen set reached `30` full + `1` partial (`31/32`), while the existing set stayed at `28/32` (below the `31/32` target). Default `pr-review.yml` models remain `gemini-helium` → `gemini-4-hydrogen` → `gemini-3.1-flash-lite` unless overridden via Actions variables.
 
 ## Status
 

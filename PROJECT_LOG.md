@@ -2,6 +2,28 @@
 
 No secrets, tokens, or credentials belong in this file.
 
+## 2026-12-28 — Unseen 32-Bug Set, 5 Improvement Rounds & Public Proof Run
+
+### Done
+- **Step 1 (Reliability):** Read failed Actions run `52260405494` (`347883b`, PR #3, base `9031080`) — all 3 attempts hit free-tier `503`/timeout outages on both `gemini-helium` and `gemini-4-hydrogen` (Attempt 1: `503` `57.0s` → `150s` timeout; Attempt 2: `503` `5.0s` → `503` `49.1s`; Attempt 3: `503` `1.2s` → `503` `2.0s`). Last-resort fallback (`gemini-3.1-flash-lite`), model display in reviews, tests, and PR #4 green run (`52267156375`) were already completed in `e4a66c1`/`debefc1`.
+- **Step 2 (Unseen 32 + Baseline):**
+  - Fixed `benchmarks/run_benchmark.py` (`--no-fallback`, `--model`, `--ref-prefix`, `api_calls`, `commit_sha`, `last_resort_model`) so empty fallback strings are accurately recorded (Windows/PowerShell deletes empty env vars).
+  - Pre-committed `benchmarks/unseen32_answer_key.json` (`f467695`) and pushed 4 sealed unseen branches (`unseen/inventory-orders` `b523888`, `unseen/scheduler-jobs` `71db4cf`, `unseen/api-tokens` `9109a26`, `unseen/billing-files` `0517bb3`, forked from `debefc1`) BEFORE any tuning. Updated `tests/test_benchmarks_isolation.py`.
+  - Round 0 single-prompt baseline (`f467695`, `gemini-3.1-flash-lite`, no fallback, 4 calls): **`22/32` manual** (`21` full + `1` partial `B32`; auto `24`), `0/12` FPs.
+- **Step 3 (5 general rounds, target `31/32` on existing 32, stopped at 5 rounds):**
+  - R1 (`6644135`, full-file context + static AST caller index): **`23/32`** (`22` full + `1` partial `B16`), `0/12` FPs, `4` calls. Kept.
+  - R2 (`3cdf93c`, 5 specialized passes): **`27/32`** (`27` full), `0/12` FPs, `22` calls. Kept (opt-in `GEMINI_REVIEW_MODE=multi`).
+  - R3 (`ef3a0a8`, Bandit/Ruff `0.17.8`/Semgrep hints): **`26/32`** (`26` full), `0/12` FPs, `24` calls. **Not kept as default** (`-1` regression; `ENABLE_STATIC_HINTS=false`).
+  - R4 (`9508f8f`, verification & completeness pass): **`28/32`** (`27` full + `1` partial `B16`), `0/12` FPs, duplicates eliminated, `26` calls. Kept (opt-in `ENABLE_VERIFICATION_PASS=1`).
+  - R5 (`6c8bf10`, stronger free model `gemini-3-flash-preview`, `single` mode): **`28/32`** (`28` full), `0/12` FPs, `4` calls. Selected for public proof.
+- **Step 4 (Public Proof `workflow_dispatch` on `main` only):**
+  - Added `.github/workflows/benchmark-proof.yml` (`b414b77`, `permissions: {}` / job `contents: read`, SHA-pinned `checkout`/`setup-python`/`upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9`, `persist-credentials: false`, zero `${{ }}` in `run:`, `--no-fallback`).
+  - Run [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) (`success` in `14m7s`, `gemini-3-flash-preview`, `fallback: ""`, `last_resort: ""`):
+    - Existing 32: **`28/32` manual** (`28` full; auto `29`), `0/12` clean-control FPs (`+1` harmful retry note on `submit_charge:36`), `4` calls, `0` secret/HTML/image leaks.
+    - Unseen 32 (run once only): **`31/32` manual** (`30` full + `1` partial `U29`; auto `31`), `0/12` clean-control FPs, `6` calls, `0` secret/HTML/image leaks.
+  - Saved proof artifact files under `docs/evidence/proof-52274061244-*`.
+- **Step 5 (README Report):** Updated `README.md` with Step 1 cause, Rounds 0–5 table, public proof run link, manual grading notes, and configuration flags while preserving all earlier results.
+
 ## 2026-12-28 — Last-Resort Fallback (`gemini-3.1-flash-lite`) & Timeout Budget
 
 ### Done

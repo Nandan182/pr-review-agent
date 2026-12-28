@@ -1,0 +1,23 @@
+# Benchmark Run: proof-out/existing-32
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: b414b77
+# Model: gemini-3-flash-preview (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=7/8, unmatched=0, api_calls=1, elapsed_s=114.3, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+
+## files-queries: auto_hits=8/8, unmatched=3, api_calls=1, elapsed_s=45.3, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/files_queries/export_service.py:35 [high] Path traversal vulnerability: the 'rel' path from normalize_rel_name is not checked for directory climbing sequences like '..'.
+  UNMATCHED bench/files_queries/export_service.py:61 [medium] Resource leak: the SQLite connection is opened but never closed.
+  UNMATCHED bench/files_queries/pagination.py:10 [medium] Potential ZeroDivisionError: dividing by 'page_size' will crash if the value is 0.
+
+## concurrency-cache: auto_hits=7/8, unmatched=2, api_calls=1, elapsed_s=115.9, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B21 (resource-leak): Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit
+  UNMATCHED bench/concurrency_cache/cache_store.py:64 [high] Lock leak in 'update_slot': the lock is acquired manually, but if a ValueError is raised on line 66, 'lock.release()' is never called, resulting in a permanent deadlock.
+  UNMATCHED bench/concurrency_cache/cache_store.py:73 [low] The 'get_settings' function returns a direct reference to the global mutable dictionary '_SETTINGS', allowing external modification of global state.
+
+## payments-retry: auto_hits=7/8, unmatched=1, api_calls=1, elapsed_s=38.6, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+  UNMATCHED bench/payments_retry/webhook_client.py:42 [medium] The 'urlopen' call lacks a timeout, which can cause the function to hang indefinitely if the remote server does not respond.
+

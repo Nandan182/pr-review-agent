@@ -1,0 +1,18 @@
+# Benchmark Run: proof-out/unseen-32
+# Key file: benchmarks/unseen32_answer_key.json
+# Base ref: debefc1
+# Agent commit: b414b77
+# Model: gemini-3-flash-preview (fallback='', last_resort='', thinking=medium)
+
+## unseen-inventory-orders: auto_hits=8/8, unmatched=2, api_calls=1, elapsed_s=99.9, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_inventory/order_service.py:42 [high] The tax calculation logic is incorrect for basis points (BPS); dividing BPS by 100 results in a multiplier that is 100x too large if BPS is 1/10000th.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:36 [medium] The exception handler catches sqlite3.Error but does not roll back the transaction, potentially leaving the database in an inconsistent state or keeping the transaction open.
+
+## unseen-scheduler-jobs: auto_hits=8/8, unmatched=0, api_calls=2, elapsed_s=150.0, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
+## unseen-api-tokens: auto_hits=7/8, unmatched=0, api_calls=2, elapsed_s=223.0, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U23 (error-handling): Bare except: swallows SystemExit/KeyboardInterrupt and returns empty dict
+
+## unseen-billing-files: auto_hits=8/8, unmatched=1, api_calls=1, elapsed_s=53.4, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_billing/statement_builder.py:42 [high] Missing validation for the return value of lookup_rate leads to a TypeError when the currency is not found in the rates dictionary.
+
