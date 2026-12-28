@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
+from pr_review_agent.context import annotate_source_lines
 from pr_review_agent.diff_parser import FilteredDiff, annotate_patch_with_line_numbers
 from pr_review_agent.github_client import PullRequestMetadata
 
@@ -116,12 +117,21 @@ def _neutralize_boundary(text: str, boundary: str) -> str:
     return text.replace(boundary, "[DELIMITER_REMOVED]")
 
 
+def _diff_is_full_addition(status: str, patch: str) -> bool:
+    if status != "added":
+        return False
+    lines = patch.splitlines()
+    return not any(ln.startswith("-") for ln in lines)
+
+
 def build_review_prompt(
     metadata: PullRequestMetadata,
     diff: FilteredDiff,
     *,
     extra_secrets: Sequence[str] = (),
     nonce: str | None = None,
+    file_contents: Mapping[str, str] | None = None,
+    caller_index: Sequence[str] = (),
 ) -> str:
     """Build a review prompt isolating all PR content inside a randomized data boundary."""
     token = nonce if nonce is not None else secrets.token_hex(8)
@@ -157,6 +167,28 @@ def build_review_prompt(
         sections.append(f"--- FILE: {clean(item.filename, 500)} (status: {clean(item.status, 32)}) ---")
         sections.append(clean(annotate_patch_with_line_numbers(item.patch)))
         sections.append(f"--- END FILE: {clean(item.filename, 500)} ---")
+
+    if caller_index:
+        sections.append("")
+        sections.append("Cross-file call graph (static AST summary, untrusted data):")
+        for edge in caller_index:
+            sections.append(f"- {clean(edge, 400)}")
+
+    if file_contents:
+        diff_by_name = {item.filename: item for item in diff.files}
+        extra_context_items: list[tuple[str, str]] = []
+        for path, source in sorted(file_contents.items()):
+            diff_item = diff_by_name.get(path)
+            if diff_item is not None and _diff_is_full_addition(diff_item.status, diff_item.patch):
+                continue
+            extra_context_items.append((path, source))
+        if extra_context_items:
+            sections.append("")
+            sections.append("Full-file context (read-only reference at head commit, untrusted data):")
+            for path, source in extra_context_items:
+                sections.append(f"--- CONTEXT FILE: {clean(path, 500)} ---")
+                sections.append(clean(annotate_source_lines(source)))
+                sections.append(f"--- END CONTEXT FILE: {clean(path, 500)} ---")
 
     sections.append(close_tag)
     return "\n".join(sections)

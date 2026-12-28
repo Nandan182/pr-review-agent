@@ -48,6 +48,8 @@ def test_review_pull_request_mocked_end_to_end_dry_run_never_posts() -> None:
 
     def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
         gh_methods.append(req.get_method())
+        if "/contents/" in req.full_url:
+            return 404, b"{}"
         if req.full_url.endswith("/pulls/9"):
             return 200, _pr_meta()
         return 200, _pr_files()
@@ -89,7 +91,7 @@ def test_review_pull_request_mocked_end_to_end_dry_run_never_posts() -> None:
         post_comments=False,
     )
 
-    assert gh_methods == ["GET", "GET"]
+    assert gh_methods and all(m == "GET" for m in gh_methods)
     assert output.posted is False
     assert output.model_used == "gemini-helium"
     assert output.fallback_used is False
@@ -109,6 +111,8 @@ def test_posts_single_comment_review_and_skips_duplicates_on_rerun() -> None:
     fake_secret = "ghp_" + "S" * 30
 
     def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if req.get_method() == "GET" and "/contents/" in req.full_url:
+            return 404, b"{}"
         if req.get_method() == "GET" and req.full_url.endswith("/pulls/9"):
             return 200, _pr_meta()
         if req.get_method() == "GET" and "/pulls/9/files" in req.full_url:

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pr_review_agent.config import Config
+from pr_review_agent.context import build_caller_index, collect_full_file_context
 from pr_review_agent.diff_parser import SkippedFile, filter_and_cap_files
 from pr_review_agent.github_client import GitHubClient
 from pr_review_agent.llm_client import GeminiClient, ReviewFinding
@@ -281,7 +282,20 @@ def review_pull_request(
         )
 
     extra_secrets = tuple(s for s in (config.gemini_api_key, config.github_token) if s)
-    prompt = build_review_prompt(metadata, filtered, extra_secrets=extra_secrets)
+    file_contents = collect_full_file_context(
+        repo,
+        metadata.head_sha,
+        included_files,
+        gh,
+    )
+    caller_index = build_caller_index(file_contents)
+    prompt = build_review_prompt(
+        metadata,
+        filtered,
+        extra_secrets=extra_secrets,
+        file_contents=file_contents,
+        caller_index=caller_index,
+    )
     result = llm.review(prompt)
 
     valid_lines_by_file = {item.filename: item.new_lines for item in filtered.files}

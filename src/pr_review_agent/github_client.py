@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -15,6 +17,7 @@ from pr_review_agent.diff_parser import is_safe_repo_path
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
+_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 _REQUIRED_COMMENT_KEYS = frozenset({"path", "line", "side", "body"})
 
@@ -205,6 +208,46 @@ class GitHubClient:
             if len(payload) < per_page:
                 break
         return comments
+
+    def fetch_file_content(
+        self,
+        repo: str,
+        path: str,
+        *,
+        ref: str,
+        max_bytes: int = 40_000,
+    ) -> str | None:
+        """Read a single UTF-8 file at ref via GET contents API; returns None if missing/oversized."""
+        validate_repo_and_pr(repo, 1)
+        if not is_safe_repo_path(path):
+            return None
+        if not _REF_RE.fullmatch(ref) or ".." in ref:
+            return None
+        quoted_path = "/".join(urllib.parse.quote(part, safe="") for part in path.split("/"))
+        query = urllib.parse.urlencode({"ref": ref})
+        try:
+            payload = self._get_json(f"/repos/{repo}/contents/{quoted_path}?{query}")
+        except GitHubAPIError:
+            return None
+        if not isinstance(payload, dict) or payload.get("type") != "file":
+            return None
+        size = payload.get("size")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0 or size > max_bytes:
+            return None
+        encoding = payload.get("encoding")
+        raw_content = payload.get("content")
+        if encoding != "base64" or not isinstance(raw_content, str):
+            return None
+        try:
+            decoded = base64.b64decode(raw_content, validate=False)
+        except ValueError:
+            return None
+        if len(decoded) > max_bytes or b"\x00" in decoded:
+            return None
+        try:
+            return decoded.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
 
     def post_pull_request_review(
         self,
