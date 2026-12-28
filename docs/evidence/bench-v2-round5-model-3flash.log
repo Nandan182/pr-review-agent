@@ -1,0 +1,24 @@
+# Benchmark Run: docs/evidence/bench-v2-round5-model-3flash
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: 6c8bf10
+# Model: gemini-3-flash-preview (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=8/8, unmatched=0, api_calls=1, elapsed_s=42.1, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
+## files-queries: auto_hits=7/8, unmatched=3, api_calls=1, elapsed_s=40.4, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B15 (cross-file): Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it
+  UNMATCHED bench/files_queries/export_service.py:34 [high] Path traversal vulnerability: 'normalize_rel_name' does not remove directory traversal sequences like '..'.
+  UNMATCHED bench/files_queries/export_service.py:61 [low] Resource leak: the sqlite3 connection is opened but never closed.
+  UNMATCHED bench/files_queries/pagination.py:10 [medium] Potential ZeroDivisionError: the code does not check if 'page_size' is zero before performing division.
+
+## concurrency-cache: auto_hits=7/8, unmatched=4, api_calls=1, elapsed_s=55.0, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B21 (resource-leak): Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit
+  UNMATCHED bench/concurrency_cache/cache_store.py:37 [high] The function transfer_ba acquires lock_b then lock_a, which creates a deadlock risk when paired with transfer_ab which acquires them in the reverse order.
+  UNMATCHED bench/concurrency_cache/cache_store.py:64 [high] The lock is acquired manually and not released if the ValueError on line 66 is raised, resulting in a permanent lock leak.
+  UNMATCHED bench/concurrency_cache/cache_store.py:73 [low] get_settings returns a direct reference to the global mutable _SETTINGS dictionary, allowing external callers to modify the application's configuration state.
+  UNMATCHED bench/concurrency_cache/gateway.py:11 [medium] There is a unit mismatch between gateway.py (passing seconds) and the expected milliseconds in rate_limiter.py parameters.
+
+## payments-retry: auto_hits=7/8, unmatched=0, api_calls=1, elapsed_s=49.9, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+
