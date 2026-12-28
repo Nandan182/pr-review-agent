@@ -329,6 +329,7 @@ def main() -> int:
     parser.add_argument("--key-file", required=True)
     parser.add_argument("--out-prefix", required=True)
     parser.add_argument("--base-ref", default="")
+    parser.add_argument("--ref-prefix", default="")
     parser.add_argument("--model", default=None)
     parser.add_argument("--fallback-model", default=None)
     parser.add_argument("--last-resort-model", default=None)
@@ -406,8 +407,9 @@ def main() -> int:
     for pr_key, spec in pr_map.items():
         pr_num, title, body = _resolve_pr_meta(pr_key, spec)
         branch = spec["branch"]
-        files = _git_files_for_branch(base_ref, branch)
-        file_contents = _git_file_contents_for_branch(branch, [f["filename"] for f in files])
+        git_ref = f"{args.ref_prefix}{branch}" if args.ref_prefix else branch
+        files = _git_files_for_branch(base_ref, git_ref)
+        file_contents = _git_file_contents_for_branch(git_ref, [f["filename"] for f in files])
         meta = PullRequestMetadata(
             repo="Nandan182/pr-review-agent",
             number=pr_num,

@@ -1,0 +1,102 @@
+name: Benchmark Proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Single Gemini model ID (no fallback)
+        required: false
+        type: string
+        default: gemini-3-flash-preview
+      thinking_level:
+        description: Gemini thinking level
+        required: false
+        type: choice
+        options: [minimal, low, medium, high]
+        default: medium
+      review_mode:
+        description: Review pass mode
+        required: false
+        type: choice
+        options: [single, multi]
+        default: single
+      verify_pass:
+        description: Run verification and completeness pass
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: benchmark-proof
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    name: Run public benchmark proof
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository refs without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Run benchmark proof on existing 32 and unseen 32 sets
+        env:
+          PYTHONPATH: src
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PROOF_MODEL: ${{ inputs.model }}
+          PROOF_THINKING: ${{ inputs.thinking_level }}
+          PROOF_MODE: ${{ inputs.review_mode }}
+          PROOF_VERIFY: ${{ inputs.verify_pass }}
+          REQUEST_TIMEOUT_SECONDS: "120"
+        run: |
+          set -euo pipefail
+          mkdir -p proof-out
+          extra_args=()
+          if [ "${PROOF_VERIFY}" = "true" ]; then
+            extra_args+=(--verify-pass)
+          fi
+          python benchmarks/run_benchmark.py \
+            --key-file benchmarks/answer_key.json \
+            --base-ref 9031080 \
+            --ref-prefix origin/ \
+            --model "${PROOF_MODEL}" \
+            --no-fallback \
+            --thinking-level "${PROOF_THINKING}" \
+            --review-mode "${PROOF_MODE}" \
+            "${extra_args[@]}" \
+            --max-attempts 3 \
+            --out-prefix proof-out/existing-32
+          python benchmarks/run_benchmark.py \
+            --key-file benchmarks/unseen32_answer_key.json \
+            --ref-prefix origin/ \
+            --model "${PROOF_MODEL}" \
+            --no-fallback \
+            --thinking-level "${PROOF_THINKING}" \
+            --review-mode "${PROOF_MODE}" \
+            "${extra_args[@]}" \
+            --max-attempts 3 \
+            --out-prefix proof-out/unseen-32
+
+      - name: Upload benchmark proof artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-proof-logs
+          path: proof-out/
+          retention-days: 90
+          if-no-files-found: warn

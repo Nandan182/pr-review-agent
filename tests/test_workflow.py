@@ -81,3 +81,30 @@ def test_tests_workflow_is_minimal_and_sha_pinned() -> None:
     assert len(uses_refs) >= 2
     for ref in uses_refs:
         assert _SHA_PIN_RE.fullmatch(ref), f"Action not pinned to 40-char SHA: {ref}"
+
+
+def test_benchmark_proof_workflow_is_main_only_minimal_and_sha_pinned() -> None:
+    proof_workflow = WORKFLOW_PATH.parent / "benchmark-proof.yml"
+    content = proof_workflow.read_text(encoding="utf-8")
+    lines = content.splitlines()
+    assert "workflow_dispatch:" in content
+    assert "pull_request_target" not in content
+    assert "if: github.ref == 'refs/heads/main'" in content
+    assert "permissions: {}" in lines
+    assert "contents: read" in content
+    assert "pull-requests: write" not in content
+    assert "persist-credentials: false" in content
+    assert "--no-fallback" in content
+    assert "GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}" in content
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("run:"):
+            assert "${{" not in stripped, f"Untrusted expression inside run line: {stripped}"
+    uses_refs = [
+        line.strip().split("uses:", 1)[1].split("#", 1)[0].strip()
+        for line in lines
+        if line.strip().startswith("uses:")
+    ]
+    assert len(uses_refs) >= 3
+    for ref in uses_refs:
+        assert _SHA_PIN_RE.fullmatch(ref), f"Action not pinned to 40-char SHA: {ref}"
