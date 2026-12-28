@@ -17,8 +17,19 @@ No secrets, tokens, or credentials belong in this file.
 - Updated `README.md` Configuration table (kept all existing Demo, Proof, and Benchmark results intact).
 - Verification: `pytest -v` (`71 passed in 0.76s`), `pip-audit` (no known vulns), `bandit -r src -l -i` (0 issues), `semgrep` (`211 rules on 18 files: 0 findings`), `zizmor --offline --persona=pedantic` (0 findings, 1 suppressed auditor-only `secrets-outside-env`), `gitleaks git . --redact=100` (22 commits scanned, no leaks found).
 
+### Verified Live on PR #4
+- Pushed `e4a66c1` to `origin/main`; `Tests` workflow run `52267065987` succeeded.
+- Opened unmerged PR [#4](https://github.com/Nandan182/pr-review-agent/pull/4) (`demo/last-resort-check`, `demo/report_helper.py`, 4 unlabeled bugs + 1 clean control, no real secrets).
+- `PR Review Agent` run [`52267156375`](https://github.com/Nandan182/pr-review-agent/actions/runs/52267156375) finished **`success`** in `22s`:
+  - Checked out base-branch commit `e4a66c1` (`persist-credentials: false`); `GEMINI_API_KEY` masked.
+  - `gemini-helium` `HTTP 503` (`6.4s`) → `gemini-4-hydrogen` `HTTP 503` (`6.0s`) → `gemini-3.1-flash-lite` `HTTP 200` (`2.1s`, `fallback: true`, `last_resort: true`, `thinking_level: medium`).
+  - Summary JSON: `findings: 4`, `comments_prepared: 4`, `dropped_out_of_diff: 0`, `dropped_secrets: 0`, `dropped_duplicates: 0`, `posted: true`, `review_id: 6528489470`.
+  - Posted review `6528489470` (`COMMENTED`, `github-actions[bot]`) clearly displays ``model: `gemini-3.1-flash-lite` (last-resort fallback), thinking: `medium` ``.
+  - Caught 4/4 bugs on exact lines (`18` SQLi, `23` shell injection, `28` timing `==`, `32` path traversal) with 0/1 false positives on `fetch_org_metrics`.
+- PR #4 left open and unmerged.
+
 ### Pending
-- Live real-PR verification in GitHub Actions after pushing `main`.
+- None for this task (optional: close PR #4 without merging once reviewed).
 
 ## 2026-12-26 — Phase 1: Inspect, Propose Structure, and Set Up Test Runner
 
