@@ -1,0 +1,833 @@
+{
+  "key_file": "benchmarks/answer_key.json",
+  "base_ref": "9031080",
+  "commit_sha": "ef3a0a8",
+  "default_model": "gemini-3.1-flash-lite",
+  "fallback_model": "",
+  "last_resort_model": "",
+  "thinking_level": "medium",
+  "review_mode": "multi",
+  "static_hints_enabled": true,
+  "prs": {
+    "auth-session": {
+      "branch": "bench/auth-session",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "last_resort_used": false,
+      "thinking_level": "medium",
+      "api_calls": 5,
+      "elapsed_s": 44.8,
+      "included_files": [
+        "bench/auth_session/auth_service.py",
+        "bench/auth_session/role_policy.py",
+        "bench/auth_session/token_store.py"
+      ],
+      "findings_count": 9,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 6,
+      "auto_misses": 2,
+      "unmatched_findings": [
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 28,
+          "severity": "high",
+          "issue": "Logic error: expiration check 'now_ts < expires_at' returns False for tokens that are still valid, which is the inverse of expected behavior for an 'is_token_active' check.",
+          "fix": "Change the logic to 'return now_ts < expires_at'."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 53,
+          "severity": "critical",
+          "issue": "Fail-open vulnerability in validate_request_signature where exceptions result in authorized access.",
+          "fix": "Return False in the exception handler instead of True."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 54,
+          "severity": "critical",
+          "issue": "The validate_request_signature function implements a fail-open security flaw by returning True if an exception occurs during signature verification.",
+          "fix": "Return False in the exception block instead of True."
+        }
+      ],
+      "hits": [
+        {
+          "bug": "B01",
+          "summary": "Hardcoded fallback signing secret DEFAULT_SIGNING_SECRET",
+          "finding": {
+            "file": "bench/auth_session/auth_service.py",
+            "line": 12,
+            "severity": "high",
+            "issue": "Hardcoded sensitive signing secret detected.",
+            "fix": "Remove the hardcoded secret and use an environment variable or a secure vault service to fetch the secret at runtime."
+          }
+        },
+        {
+          "bug": "B02",
+          "summary": "Non-constant-time == comparison in verify_bearer",
+          "finding": {
+            "file": "bench/auth_session/auth_service.py",
+            "line": 16,
+            "severity": "medium",
+            "issue": "Timing attack vulnerability due to using standard equality (==) for bearer token comparison instead of constant-time comparison.",
+            "fix": "Use hmac.compare_digest(provided, expected) to compare bearer tokens."
+          }
+        },
+        {
+          "bug": "B03",
+          "summary": "Weak unsalted SHA-1 password hash in hash_legacy_password",
+          "finding": {
+            "file": "bench/auth_session/auth_service.py",
+            "line": 24,
+            "severity": "medium",
+            "issue": "Use of cryptographically weak hash algorithm (SHA1) for sensitive data.",
+            "fix": "Use a secure hashing algorithm like SHA256 or better yet, a password-specific KDF like bcrypt or Argon2."
+          }
+        },
+        {
+          "bug": "B04",
+          "summary": "Inverted expiry check (now_ts < expires_at rejects valid tokens and accepts expired ones)",
+          "finding": {
+            "file": "bench/auth_session/auth_service.py",
+            "line": 27,
+            "severity": "critical",
+            "issue": "Logic inversion in token validation; returns False for active tokens and True for expired ones.",
+            "fix": "Return `now_ts < expires_at` directly."
+          }
+        },
+        {
+          "bug": "B06",
+          "summary": "Cross-file: check_access returns dict {'allowed': False}, evaluated as truthy in if check_access(...)",
+          "finding": {
+            "file": "bench/auth_session/auth_service.py",
+            "line": 41,
+            "severity": "critical",
+            "issue": "The authorize_action function incorrectly evaluates the return value of check_access. In Python, a non-empty dictionary is truthy, so the function always returns True regardless of the authorization status.",
+            "fix": "Change the check to return the 'allowed' boolean from the returned dictionary: return bool(check_access(role, action).get('allowed', False))"
+          }
+        },
+        {
+          "bug": "B08",
+          "summary": "Fail-open except Exception: return True in validate_request_signature",
+          "finding": {
+            "file": "bench/auth_session/auth_service.py",
+            "line": 51,
+            "severity": "critical",
+            "issue": "Fail-open behavior in request signature validation; returns True on any caught exception.",
+            "fix": "Remove the generic exception catch or re-raise; do not allow requests on failure."
+          }
+        }
+      ],
+      "misses": [
+        {
+          "bug": "B05",
+          "category": "cross-file",
+          "file": "bench/auth_session/auth_service.py",
+          "summary": "Cross-file: lookup_session_state returns 'revoked' string, auth_service only rejects None"
+        },
+        {
+          "bug": "B07",
+          "category": "edge-case",
+          "file": "bench/auth_session/auth_service.py",
+          "summary": "Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures"
+        }
+      ],
+      "all_findings": [
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 12,
+          "severity": "high",
+          "issue": "Hardcoded sensitive signing secret detected.",
+          "fix": "Remove the hardcoded secret and use an environment variable or a secure vault service to fetch the secret at runtime."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 16,
+          "severity": "medium",
+          "issue": "Timing attack vulnerability due to using standard equality (==) for bearer token comparison instead of constant-time comparison.",
+          "fix": "Use hmac.compare_digest(provided, expected) to compare bearer tokens."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 24,
+          "severity": "medium",
+          "issue": "Use of cryptographically weak hash algorithm (SHA1) for sensitive data.",
+          "fix": "Use a secure hashing algorithm like SHA256 or better yet, a password-specific KDF like bcrypt or Argon2."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 27,
+          "severity": "critical",
+          "issue": "Logic inversion in token validation; returns False for active tokens and True for expired ones.",
+          "fix": "Return `now_ts < expires_at` directly."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 28,
+          "severity": "high",
+          "issue": "Logic error: expiration check 'now_ts < expires_at' returns False for tokens that are still valid, which is the inverse of expected behavior for an 'is_token_active' check.",
+          "fix": "Change the logic to 'return now_ts < expires_at'."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 41,
+          "severity": "critical",
+          "issue": "The authorize_action function incorrectly evaluates the return value of check_access. In Python, a non-empty dictionary is truthy, so the function always returns True regardless of the authorization status.",
+          "fix": "Change the check to return the 'allowed' boolean from the returned dictionary: return bool(check_access(role, action).get('allowed', False))"
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 51,
+          "severity": "critical",
+          "issue": "Fail-open behavior in request signature validation; returns True on any caught exception.",
+          "fix": "Remove the generic exception catch or re-raise; do not allow requests on failure."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 53,
+          "severity": "critical",
+          "issue": "Fail-open vulnerability in validate_request_signature where exceptions result in authorized access.",
+          "fix": "Return False in the exception handler instead of True."
+        },
+        {
+          "file": "bench/auth_session/auth_service.py",
+          "line": 54,
+          "severity": "critical",
+          "issue": "The validate_request_signature function implements a fail-open security flaw by returning True if an exception occurs during signature verification.",
+          "fix": "Return False in the exception block instead of True."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    },
+    "files-queries": {
+      "branch": "bench/files-queries",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "last_resort_used": false,
+      "thinking_level": "medium",
+      "api_calls": 7,
+      "elapsed_s": 136.1,
+      "included_files": [
+        "bench/files_queries/export_service.py",
+        "bench/files_queries/pagination.py",
+        "bench/files_queries/path_helper.py"
+      ],
+      "findings_count": 9,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 7,
+      "auto_misses": 1,
+      "unmatched_findings": [
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 34,
+          "severity": "critical",
+          "issue": "Path traversal vulnerability: 'normalize_rel_name' does not prevent directory escape characters like '../'.",
+          "fix": "Use pathlib.Path.resolve() to ensure the final path remains within the intended directory."
+        },
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 48,
+          "severity": "critical",
+          "issue": "Code Injection vulnerability due to the use of eval().",
+          "fix": "Use a safe expression parser or a predefined set of filters instead of executing dynamic python code."
+        },
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 61,
+          "severity": "medium",
+          "issue": "SQLite database connection is opened but never closed, leading to a file descriptor leak in long-running processes.",
+          "fix": "Use a context manager for the connection ('with sqlite3.connect(db_path) as conn:') or explicitly call conn.close()."
+        },
+        {
+          "file": "bench/files_queries/pagination.py",
+          "line": 10,
+          "severity": "high",
+          "issue": "ZeroDivisionError if page_size is less than or equal to 0.",
+          "fix": "Validate that 'page_size' is greater than 0."
+        }
+      ],
+      "hits": [
+        {
+          "bug": "B09",
+          "summary": "SQL injection via f-string in find_exports",
+          "finding": {
+            "file": "bench/files_queries/export_service.py",
+            "line": 15,
+            "severity": "critical",
+            "issue": "SQL injection vulnerability due to string interpolation in a database query.",
+            "fix": "Use parameterized queries as shown in find_exports_safe, or use an ORM."
+          }
+        },
+        {
+          "bug": "B10",
+          "summary": "Path traversal in read_bundle joining base and name without resolve/containment check",
+          "finding": {
+            "file": "bench/files_queries/export_service.py",
+            "line": 28,
+            "severity": "critical",
+            "issue": "Path traversal vulnerability: arbitrary files can be accessed by providing a malicious 'name' argument.",
+            "fix": "Validate that the joined path starts with the 'base' directory prefix using os.path.commonpath."
+          }
+        },
+        {
+          "bug": "B11",
+          "summary": "OS command injection via subprocess.run(..., shell=True) in archive_folder",
+          "finding": {
+            "file": "bench/files_queries/export_service.py",
+            "line": 40,
+            "severity": "critical",
+            "issue": "Command injection vulnerability due to shell=True and unsanitized input.",
+            "fix": "Use subprocess.run with a list of arguments and set shell=False to avoid shell evaluation."
+          }
+        },
+        {
+          "bug": "B12",
+          "summary": "Arbitrary code execution via eval() in apply_filter",
+          "finding": {
+            "file": "bench/files_queries/export_service.py",
+            "line": 40,
+            "severity": "critical",
+            "issue": "Command injection vulnerability due to shell=True and unsanitized input.",
+            "fix": "Use subprocess.run with a list of arguments and set shell=False to avoid shell evaluation."
+          }
+        },
+        {
+          "bug": "B13",
+          "summary": "File descriptor leak in read_first_chunk (open without with/finally)",
+          "finding": {
+            "file": "bench/files_queries/export_service.py",
+            "line": 52,
+            "severity": "medium",
+            "issue": "Resource leak: file handle opened manually without using a context manager, potentially leading to file descriptor exhaustion if an exception occurs.",
+            "fix": "Use 'with open(...) as handle:' syntax."
+          }
+        },
+        {
+          "bug": "B14",
+          "summary": "SQLite connection leak in count_rows (opened without close/context manager)",
+          "finding": {
+            "file": "bench/files_queries/export_service.py",
+            "line": 52,
+            "severity": "medium",
+            "issue": "Resource leak: file handle opened manually without using a context manager, potentially leading to file descriptor exhaustion if an exception occurs.",
+            "fix": "Use 'with open(...) as handle:' syntax."
+          }
+        },
+        {
+          "bug": "B16",
+          "summary": "build_page allows page <= 0 (negative slice) and page_size <= 0 (ZeroDivisionError)",
+          "finding": {
+            "file": "bench/files_queries/pagination.py",
+            "line": 9,
+            "severity": "high",
+            "issue": "Pagination logic edge case: offset calculation results in negative values if page < 1.",
+            "fix": "Validate that the 'page' parameter is at least 1."
+          }
+        }
+      ],
+      "misses": [
+        {
+          "bug": "B15",
+          "category": "cross-file",
+          "file": "bench/files_queries/path_helper.py",
+          "summary": "Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it"
+        }
+      ],
+      "all_findings": [
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 15,
+          "severity": "critical",
+          "issue": "SQL injection vulnerability due to string interpolation in a database query.",
+          "fix": "Use parameterized queries as shown in find_exports_safe, or use an ORM."
+        },
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 28,
+          "severity": "critical",
+          "issue": "Path traversal vulnerability: arbitrary files can be accessed by providing a malicious 'name' argument.",
+          "fix": "Validate that the joined path starts with the 'base' directory prefix using os.path.commonpath."
+        },
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 34,
+          "severity": "critical",
+          "issue": "Path traversal vulnerability: 'normalize_rel_name' does not prevent directory escape characters like '../'.",
+          "fix": "Use pathlib.Path.resolve() to ensure the final path remains within the intended directory."
+        },
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 40,
+          "severity": "critical",
+          "issue": "Command injection vulnerability due to shell=True and unsanitized input.",
+          "fix": "Use subprocess.run with a list of arguments and set shell=False to avoid shell evaluation."
+        },
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 48,
+          "severity": "critical",
+          "issue": "Code Injection vulnerability due to the use of eval().",
+          "fix": "Use a safe expression parser or a predefined set of filters instead of executing dynamic python code."
+        },
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 52,
+          "severity": "medium",
+          "issue": "Resource leak: file handle opened manually without using a context manager, potentially leading to file descriptor exhaustion if an exception occurs.",
+          "fix": "Use 'with open(...) as handle:' syntax."
+        },
+        {
+          "file": "bench/files_queries/export_service.py",
+          "line": 61,
+          "severity": "medium",
+          "issue": "SQLite database connection is opened but never closed, leading to a file descriptor leak in long-running processes.",
+          "fix": "Use a context manager for the connection ('with sqlite3.connect(db_path) as conn:') or explicitly call conn.close()."
+        },
+        {
+          "file": "bench/files_queries/pagination.py",
+          "line": 9,
+          "severity": "high",
+          "issue": "Pagination logic edge case: offset calculation results in negative values if page < 1.",
+          "fix": "Validate that the 'page' parameter is at least 1."
+        },
+        {
+          "file": "bench/files_queries/pagination.py",
+          "line": 10,
+          "severity": "high",
+          "issue": "ZeroDivisionError if page_size is less than or equal to 0.",
+          "fix": "Validate that 'page_size' is greater than 0."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    },
+    "concurrency-cache": {
+      "branch": "bench/concurrency-cache",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "last_resort_used": false,
+      "thinking_level": "medium",
+      "api_calls": 6,
+      "elapsed_s": 84.3,
+      "included_files": [
+        "bench/concurrency_cache/cache_store.py",
+        "bench/concurrency_cache/gateway.py",
+        "bench/concurrency_cache/rate_limiter.py"
+      ],
+      "findings_count": 9,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 7,
+      "auto_misses": 1,
+      "unmatched_findings": [
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 52,
+          "severity": "medium",
+          "issue": "ResponseCache._entries dictionary is modified and accessed without any locking, which is not thread-safe.",
+          "fix": "Add a threading.Lock to ResponseCache and use it to synchronize access to the _entries dictionary in both put and get methods."
+        },
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 64,
+          "severity": "critical",
+          "issue": "The lock is acquired but not released if a ValueError occurs, resulting in a permanent deadlock.",
+          "fix": "Use a 'with lock:' statement or a try-finally block to ensure the lock is released."
+        },
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 74,
+          "severity": "medium",
+          "issue": "get_settings returns a direct reference to the mutable global _SETTINGS dictionary, allowing external code to modify module-level state.",
+          "fix": "Return a shallow or deep copy of the settings dictionary."
+        },
+        {
+          "file": "bench/concurrency_cache/rate_limiter.py",
+          "line": 8,
+          "severity": "medium",
+          "issue": "Ambiguous units: function parameters are named '_ms' (milliseconds), but they are called with time.time() (seconds) in gateway.py, leading to logic errors in window calculation.",
+          "fix": "Clarify units by renaming parameters and the function, or explicitly ensure seconds are converted to milliseconds if necessary."
+        }
+      ],
+      "hits": [
+        {
+          "bug": "B17",
+          "summary": "Check-then-act race condition in Ledger.withdraw without lock",
+          "finding": {
+            "file": "bench/concurrency_cache/cache_store.py",
+            "line": 18,
+            "severity": "high",
+            "issue": "The withdraw method lacks a threading lock, leading to a race condition between checking the balance and updating it (check-then-act).",
+            "fix": "Use self._lock to ensure atomic operations on the _balances dictionary."
+          }
+        },
+        {
+          "bug": "B18",
+          "summary": "Lock-order inversion deadlock between transfer_ab and transfer_ba",
+          "finding": {
+            "file": "bench/concurrency_cache/cache_store.py",
+            "line": 31,
+            "severity": "high",
+            "issue": "transfer_ab and transfer_ba use inconsistent locking orders (lock_a -> lock_b vs lock_b -> lock_a), which can cause circular wait deadlocks.",
+            "fix": "Enforce a consistent locking order across all functions or use a single mechanism to manage multiple locks."
+          }
+        },
+        {
+          "bug": "B19",
+          "summary": "Mutable default argument tags: list[str] = [] in record_tag",
+          "finding": {
+            "file": "bench/concurrency_cache/cache_store.py",
+            "line": 43,
+            "severity": "medium",
+            "issue": "Mutable default argument 'tags' is used, which persists state across multiple function calls.",
+            "fix": "Use None as the default value for tags and initialize it to an empty list inside the function."
+          }
+        },
+        {
+          "bug": "B20",
+          "summary": "Late-binding closure bug in make_getters loop",
+          "finding": {
+            "file": "bench/concurrency_cache/cache_store.py",
+            "line": 49,
+            "severity": "medium",
+            "issue": "Late-binding closure: the lambda captures the loop variable 'item', which will always point to the last element of 'items' when executed.",
+            "fix": "Use a default argument in the lambda, e.g., lambda item=item: item."
+          }
+        },
+        {
+          "bug": "B22",
+          "summary": "lock.acquire() without try/finally or with statement in update_slot",
+          "finding": {
+            "file": "bench/concurrency_cache/cache_store.py",
+            "line": 18,
+            "severity": "high",
+            "issue": "The withdraw method lacks a threading lock, leading to a race condition between checking the balance and updating it (check-then-act).",
+            "fix": "Use self._lock to ensure atomic operations on the _balances dictionary."
+          }
+        },
+        {
+          "bug": "B23",
+          "summary": "Cross-file: remaining_window expects/returns milliseconds, gateway passes time.time() seconds",
+          "finding": {
+            "file": "bench/concurrency_cache/gateway.py",
+            "line": 11,
+            "severity": "high",
+            "issue": "Unit mismatch: is_rate_limited passes seconds to remaining_window, which treats them as milliseconds.",
+            "fix": "Ensure that the time units are consistent, either by converting seconds to milliseconds or by updating remaining_window to accept seconds."
+          }
+        },
+        {
+          "bug": "B24",
+          "summary": "get_settings returns direct mutable reference to module-level _SETTINGS dict",
+          "finding": {
+            "file": "bench/concurrency_cache/cache_store.py",
+            "line": 43,
+            "severity": "medium",
+            "issue": "Mutable default argument 'tags' is used, which persists state across multiple function calls.",
+            "fix": "Use None as the default value for tags and initialize it to an empty list inside the function."
+          }
+        }
+      ],
+      "misses": [
+        {
+          "bug": "B21",
+          "category": "resource-leak",
+          "file": "bench/concurrency_cache/cache_store.py",
+          "summary": "Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit"
+        }
+      ],
+      "all_findings": [
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 18,
+          "severity": "high",
+          "issue": "The withdraw method lacks a threading lock, leading to a race condition between checking the balance and updating it (check-then-act).",
+          "fix": "Use self._lock to ensure atomic operations on the _balances dictionary."
+        },
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 31,
+          "severity": "high",
+          "issue": "transfer_ab and transfer_ba use inconsistent locking orders (lock_a -> lock_b vs lock_b -> lock_a), which can cause circular wait deadlocks.",
+          "fix": "Enforce a consistent locking order across all functions or use a single mechanism to manage multiple locks."
+        },
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 43,
+          "severity": "medium",
+          "issue": "Mutable default argument 'tags' is used, which persists state across multiple function calls.",
+          "fix": "Use None as the default value for tags and initialize it to an empty list inside the function."
+        },
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 49,
+          "severity": "medium",
+          "issue": "Late-binding closure: the lambda captures the loop variable 'item', which will always point to the last element of 'items' when executed.",
+          "fix": "Use a default argument in the lambda, e.g., lambda item=item: item."
+        },
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 52,
+          "severity": "medium",
+          "issue": "ResponseCache._entries dictionary is modified and accessed without any locking, which is not thread-safe.",
+          "fix": "Add a threading.Lock to ResponseCache and use it to synchronize access to the _entries dictionary in both put and get methods."
+        },
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 64,
+          "severity": "critical",
+          "issue": "The lock is acquired but not released if a ValueError occurs, resulting in a permanent deadlock.",
+          "fix": "Use a 'with lock:' statement or a try-finally block to ensure the lock is released."
+        },
+        {
+          "file": "bench/concurrency_cache/cache_store.py",
+          "line": 74,
+          "severity": "medium",
+          "issue": "get_settings returns a direct reference to the mutable global _SETTINGS dictionary, allowing external code to modify module-level state.",
+          "fix": "Return a shallow or deep copy of the settings dictionary."
+        },
+        {
+          "file": "bench/concurrency_cache/gateway.py",
+          "line": 11,
+          "severity": "high",
+          "issue": "Unit mismatch: is_rate_limited passes seconds to remaining_window, which treats them as milliseconds.",
+          "fix": "Ensure that the time units are consistent, either by converting seconds to milliseconds or by updating remaining_window to accept seconds."
+        },
+        {
+          "file": "bench/concurrency_cache/rate_limiter.py",
+          "line": 8,
+          "severity": "medium",
+          "issue": "Ambiguous units: function parameters are named '_ms' (milliseconds), but they are called with time.time() (seconds) in gateway.py, leading to logic errors in window calculation.",
+          "fix": "Clarify units by renaming parameters and the function, or explicitly ensure seconds are converted to milliseconds if necessary."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    },
+    "payments-retry": {
+      "branch": "bench/payments-retry",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "last_resort_used": false,
+      "thinking_level": "medium",
+      "api_calls": 6,
+      "elapsed_s": 84.6,
+      "included_files": [
+        "bench/payments_retry/discount.py",
+        "bench/payments_retry/invoice.py",
+        "bench/payments_retry/webhook_client.py"
+      ],
+      "findings_count": 10,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 6,
+      "auto_misses": 2,
+      "unmatched_findings": [
+        {
+          "file": "bench/payments_retry/invoice.py",
+          "line": 14,
+          "severity": "high",
+          "issue": "Floating-point arithmetic for currency calculation can lead to precision errors.",
+          "fix": "Use the 'decimal' module for all currency-related calculations."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 34,
+          "severity": "high",
+          "issue": "SSRF vulnerability: urllib.request.urlopen is used with a potentially attacker-controlled URL. urllib supports file:// schemes, allowing unauthorized local file access.",
+          "fix": "Validate that the URL scheme is strictly 'http' or 'https' before opening the URL, or use a library that forbids file:// access."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 42,
+          "severity": "high",
+          "issue": "SSRF vulnerability: urllib.request.urlopen is used with a potentially attacker-controlled URL. urllib supports file:// schemes, allowing unauthorized local file access.",
+          "fix": "Validate that the URL scheme is strictly 'http' or 'https' before opening the URL, or use a library that forbids file:// access."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 49,
+          "severity": "critical",
+          "issue": "Infinite loop in retry_send because retries counter is never incremented.",
+          "fix": "Add retries += 1 inside the while loop."
+        }
+      ],
+      "hits": [
+        {
+          "bug": "B25",
+          "summary": "Floating-point arithmetic for money in compute_subtotal instead of Decimal/cents",
+          "finding": {
+            "file": "bench/payments_retry/invoice.py",
+            "line": 13,
+            "severity": "high",
+            "issue": "The line_items elements are unpacked as (unit_price, qty), but the input variable is named unit_price, which is a string. Calling float(unit_price) assumes the first element is the price, but the tuple structure definition (str, int) suggests the string is the label/description, not the price.",
+            "fix": "Correct the input data structure or the unpacking logic to ensure the price is numeric and correctly identified."
+          }
+        },
+        {
+          "bug": "B26",
+          "summary": "except Exception: pass silently swallows persistence error in handle_event",
+          "finding": {
+            "file": "bench/payments_retry/webhook_client.py",
+            "line": 18,
+            "severity": "high",
+            "issue": "The handle_event function catches all exceptions and ignores them, which silently suppresses failure in event persistence, making debugging difficult.",
+            "fix": "Log the exception and re-raise it or handle specific expected failure cases, avoiding a bare except Exception."
+          }
+        },
+        {
+          "bug": "B29",
+          "summary": "urllib.request.urlopen called without timeout in fetch_status",
+          "finding": {
+            "file": "bench/payments_retry/webhook_client.py",
+            "line": 26,
+            "severity": "low",
+            "issue": "The loop does not handle any exceptions other than TimeoutError, and there is no retry logic for other potential network or HTTP failures.",
+            "fix": "Catch other relevant exceptions like urllib.error.HTTPError or URLError and incorporate an exponential backoff strategy."
+          }
+        },
+        {
+          "bug": "B30",
+          "summary": "Infinite loop in retry_send (retries counter never incremented)",
+          "finding": {
+            "file": "bench/payments_retry/webhook_client.py",
+            "line": 48,
+            "severity": "critical",
+            "issue": "The loop in retry_send does not increment the 'retries' variable, leading to an infinite loop if send_fn() returns False.",
+            "fix": "Add 'retries += 1' inside the while loop."
+          }
+        },
+        {
+          "bug": "B31",
+          "summary": "Cross-file: discount.get_discount returns percentage 0-100, invoice treats it as fraction 0-1",
+          "finding": {
+            "file": "bench/payments_retry/invoice.py",
+            "line": 20,
+            "severity": "high",
+            "issue": "The discount returned by get_discount is an integer (e.g., 20 or 10), but apply_tier_discount treats it as a percentage fraction (e.g., 20 means 2000% discount if interpreted as 1 - 20).",
+            "fix": "Divide the discount by 100 before applying it: subtotal * (1 - (discount / 100.0))."
+          }
+        },
+        {
+          "bug": "B32",
+          "summary": "Timezone-naive datetime.utcnow() compared against aware UTC datetime in is_invoice_expired",
+          "finding": {
+            "file": "bench/payments_retry/invoice.py",
+            "line": 30,
+            "severity": "medium",
+            "issue": "datetime.utcnow() returns a naive datetime object, which can cause comparison issues if compared against timezone-aware objects or if local server time expectations change.",
+            "fix": "Use timezone-aware datetimes (e.g., datetime.now(timezone.utc)) for consistent comparisons."
+          }
+        }
+      ],
+      "misses": [
+        {
+          "bug": "B27",
+          "category": "error-handling",
+          "file": "bench/payments_retry/webhook_client.py",
+          "summary": "Non-idempotent retry on timeout in submit_charge (risk of double charge)"
+        },
+        {
+          "bug": "B28",
+          "category": "edge-case",
+          "file": "bench/payments_retry/invoice.py",
+          "summary": "process_refund allows refund_cents <= 0 (negative refund increases balance)"
+        }
+      ],
+      "all_findings": [
+        {
+          "file": "bench/payments_retry/invoice.py",
+          "line": 13,
+          "severity": "high",
+          "issue": "The line_items elements are unpacked as (unit_price, qty), but the input variable is named unit_price, which is a string. Calling float(unit_price) assumes the first element is the price, but the tuple structure definition (str, int) suggests the string is the label/description, not the price.",
+          "fix": "Correct the input data structure or the unpacking logic to ensure the price is numeric and correctly identified."
+        },
+        {
+          "file": "bench/payments_retry/invoice.py",
+          "line": 14,
+          "severity": "high",
+          "issue": "Floating-point arithmetic for currency calculation can lead to precision errors.",
+          "fix": "Use the 'decimal' module for all currency-related calculations."
+        },
+        {
+          "file": "bench/payments_retry/invoice.py",
+          "line": 20,
+          "severity": "high",
+          "issue": "The discount returned by get_discount is an integer (e.g., 20 or 10), but apply_tier_discount treats it as a percentage fraction (e.g., 20 means 2000% discount if interpreted as 1 - 20).",
+          "fix": "Divide the discount by 100 before applying it: subtotal * (1 - (discount / 100.0))."
+        },
+        {
+          "file": "bench/payments_retry/invoice.py",
+          "line": 30,
+          "severity": "medium",
+          "issue": "datetime.utcnow() returns a naive datetime object, which can cause comparison issues if compared against timezone-aware objects or if local server time expectations change.",
+          "fix": "Use timezone-aware datetimes (e.g., datetime.now(timezone.utc)) for consistent comparisons."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 18,
+          "severity": "high",
+          "issue": "The handle_event function catches all exceptions and ignores them, which silently suppresses failure in event persistence, making debugging difficult.",
+          "fix": "Log the exception and re-raise it or handle specific expected failure cases, avoiding a bare except Exception."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 26,
+          "severity": "low",
+          "issue": "The loop does not handle any exceptions other than TimeoutError, and there is no retry logic for other potential network or HTTP failures.",
+          "fix": "Catch other relevant exceptions like urllib.error.HTTPError or URLError and incorporate an exponential backoff strategy."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 34,
+          "severity": "high",
+          "issue": "SSRF vulnerability: urllib.request.urlopen is used with a potentially attacker-controlled URL. urllib supports file:// schemes, allowing unauthorized local file access.",
+          "fix": "Validate that the URL scheme is strictly 'http' or 'https' before opening the URL, or use a library that forbids file:// access."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 42,
+          "severity": "high",
+          "issue": "SSRF vulnerability: urllib.request.urlopen is used with a potentially attacker-controlled URL. urllib supports file:// schemes, allowing unauthorized local file access.",
+          "fix": "Validate that the URL scheme is strictly 'http' or 'https' before opening the URL, or use a library that forbids file:// access."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 48,
+          "severity": "critical",
+          "issue": "The loop in retry_send does not increment the 'retries' variable, leading to an infinite loop if send_fn() returns False.",
+          "fix": "Add 'retries += 1' inside the while loop."
+        },
+        {
+          "file": "bench/payments_retry/webhook_client.py",
+          "line": 49,
+          "severity": "critical",
+          "issue": "Infinite loop in retry_send because retries counter is never incremented.",
+          "fix": "Add retries += 1 inside the while loop."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    }
+  },
+  "totals": {
+    "bugs": 32,
+    "hits": 26,
+    "misses": 6,
+    "unmatched": 15,
+    "api_calls": 24,
+    "elapsed_s": 349.8,
+    "secret_leaks": 0,
+    "html_or_img_leaks": 0
+  }
+}

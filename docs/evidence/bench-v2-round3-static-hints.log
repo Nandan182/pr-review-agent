@@ -1,0 +1,35 @@
+# Benchmark Run: docs/evidence/bench-v2-round3-static-hints
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: ef3a0a8
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=6/8, unmatched=3, api_calls=5, elapsed_s=44.8, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B05 (cross-file): Cross-file: lookup_session_state returns 'revoked' string, auth_service only rejects None
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/auth_service.py:28 [high] Logic error: expiration check 'now_ts < expires_at' returns False for tokens that are still valid, which is the inverse of expected behavior for an 'is_token_active' check.
+  UNMATCHED bench/auth_session/auth_service.py:53 [critical] Fail-open vulnerability in validate_request_signature where exceptions result in authorized access.
+  UNMATCHED bench/auth_session/auth_service.py:54 [critical] The validate_request_signature function implements a fail-open security flaw by returning True if an exception occurs during signature verification.
+
+## files-queries: auto_hits=7/8, unmatched=4, api_calls=7, elapsed_s=136.1, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B15 (cross-file): Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it
+  UNMATCHED bench/files_queries/export_service.py:34 [critical] Path traversal vulnerability: 'normalize_rel_name' does not prevent directory escape characters like '../'.
+  UNMATCHED bench/files_queries/export_service.py:48 [critical] Code Injection vulnerability due to the use of eval().
+  UNMATCHED bench/files_queries/export_service.py:61 [medium] SQLite database connection is opened but never closed, leading to a file descriptor leak in long-running processes.
+  UNMATCHED bench/files_queries/pagination.py:10 [high] ZeroDivisionError if page_size is less than or equal to 0.
+
+## concurrency-cache: auto_hits=7/8, unmatched=4, api_calls=6, elapsed_s=84.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B21 (resource-leak): Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit
+  UNMATCHED bench/concurrency_cache/cache_store.py:52 [medium] ResponseCache._entries dictionary is modified and accessed without any locking, which is not thread-safe.
+  UNMATCHED bench/concurrency_cache/cache_store.py:64 [critical] The lock is acquired but not released if a ValueError occurs, resulting in a permanent deadlock.
+  UNMATCHED bench/concurrency_cache/cache_store.py:74 [medium] get_settings returns a direct reference to the mutable global _SETTINGS dictionary, allowing external code to modify module-level state.
+  UNMATCHED bench/concurrency_cache/rate_limiter.py:8 [medium] Ambiguous units: function parameters are named '_ms' (milliseconds), but they are called with time.time() (seconds) in gateway.py, leading to logic errors in window calculation.
+
+## payments-retry: auto_hits=6/8, unmatched=4, api_calls=6, elapsed_s=84.6, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+  MISS B28 (edge-case): process_refund allows refund_cents <= 0 (negative refund increases balance)
+  UNMATCHED bench/payments_retry/invoice.py:14 [high] Floating-point arithmetic for currency calculation can lead to precision errors.
+  UNMATCHED bench/payments_retry/webhook_client.py:34 [high] SSRF vulnerability: urllib.request.urlopen is used with a potentially attacker-controlled URL. urllib supports file:// schemes, allowing unauthorized local file access.
+  UNMATCHED bench/payments_retry/webhook_client.py:42 [high] SSRF vulnerability: urllib.request.urlopen is used with a potentially attacker-controlled URL. urllib supports file:// schemes, allowing unauthorized local file access.
+  UNMATCHED bench/payments_retry/webhook_client.py:49 [critical] Infinite loop in retry_send because retries counter is never incremented.
+
