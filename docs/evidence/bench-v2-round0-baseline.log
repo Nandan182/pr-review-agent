@@ -1,0 +1,25 @@
+# Benchmark Run: docs/evidence/bench-v2-round0-baseline
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: f467695
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=6/8, unmatched=1, api_calls=1, elapsed_s=4.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B05 (cross-file): Cross-file: lookup_session_state returns 'revoked' string, auth_service only rejects None
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/auth_service.py:54 [critical] Fail-open vulnerability in validate_request_signature; exceptions cause the function to return True.
+
+## files-queries: auto_hits=6/8, unmatched=1, api_calls=1, elapsed_s=3.9, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B15 (cross-file): Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it
+  MISS B16 (edge-case): build_page allows page <= 0 (negative slice) and page_size <= 0 (ZeroDivisionError)
+  UNMATCHED bench/files_queries/export_service.py:61 [medium] SQLite connection leak: the database connection is opened but never closed.
+
+## concurrency-cache: auto_hits=6/8, unmatched=1, api_calls=1, elapsed_s=4.0, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B21 (resource-leak): Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit
+  MISS B23 (cross-file): Cross-file: remaining_window expects/returns milliseconds, gateway passes time.time() seconds
+  UNMATCHED bench/concurrency_cache/rate_limiter.py:8 [medium] Unit mismatch between arguments named as milliseconds and time values provided in seconds.
+
+## payments-retry: auto_hits=6/8, unmatched=0, api_calls=1, elapsed_s=5.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+  MISS B28 (edge-case): process_refund allows refund_cents <= 0 (negative refund increases balance)
+
