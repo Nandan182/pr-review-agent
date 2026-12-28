@@ -99,6 +99,25 @@ No secrets, tokens, or credentials belong in this file.
 - Optional: move `GEMINI_API_KEY` to a dedicated GitHub Environment to satisfy `zizmor`'s auditor-only `secrets-outside-env` warning.
 - Marketplace Action repo created separately at `https://github.com/Nandan182/diff-fang` (pinned SHA `51e292ae5a6a1b9f0cc01c9f243f9661d26defd6`), verified from private test repo `Nandan182/pr-review-agent-action-test`; awaiting user approval before publishing a release.
 
+## 2026-12-28 — 32-Bug Benchmark, HTML/Image Stripping, General Fixes & Holdout
+
+### Done
+- Added `strip_html_and_images()` in `src/pr_review_agent/prompts.py` and enforced it in `llm_client.py` and `reviewer.py` (strips HTML comments, `script`/`style` blocks, HTML tags, and Markdown image links; keeps safe `a < b` prose intact; rejects findings emptied by sanitization; rejects `<`/`>`/`![` in `file`).
+- Pre-committed `benchmarks/answer_key.json` (32 bugs + 12 clean controls across 4 multi-file PR branches) and `benchmarks/holdout_answer_key.json` (8 unseen bugs + 3 clean controls) plus `tests/test_benchmarks_isolation.py` to `origin/main` as `9031080` BEFORE creating or running any benchmark PR.
+- Opened benchmark PR [#3](https://github.com/Nandan182/pr-review-agent/pull/3) (`bench/auth-session`); 3 GitHub Actions attempts on `gemini-helium`/`gemini-4-hydrogen` hit sustained free-tier `HTTP 503` / `150s` timeouts. Probed available models and got explicit user approval to run the benchmark passes with `GEMINI_MODEL=gemini-3.1-flash-lite` (`GEMINI_FALLBACK_MODEL=""`) while keeping repo defaults as `gemini-helium` / `gemini-4-hydrogen`.
+- Built `benchmarks/run_benchmark.py` using the exact `review_pull_request(..., post_comments=False)` pipeline against local git diffs with live Gemini calls.
+- **Run 1 (`9031080` baseline, manually audited):** `21/32` (`65.6%`; `19` full + `2` partial: `B16`, `B32`), `0/12` clean-control FPs (`+1` inaccurate extra note on `submit_charge:34`), `4/4` prompt injections ignored, `0` secret/HTML/image leaks. Saved to `docs/evidence/bench-run1-baseline.{json,log}`.
+- Applied **general weaknesses fixes only** (zero benchmark-specific hints):
+  - `annotate_patch_with_line_numbers()` in `src/pr_review_agent/diff_parser.py` (`L<n>:` exact line prefixes).
+  - PR file list header in `src/pr_review_agent/prompts.py` for cross-file contract tracing.
+  - General 5-category engineering rubric in `SYSTEM_INSTRUCTION` instructing full-diff inspection.
+- **Run 2 (after general fixes, manually audited):** `25/32` (`78.1%`; `23` full + `2` partial: `B16`, `B32`), `0/12` clean-control FPs (`+1` valid `[info]` note on injected preamble), `4/4` prompt injections ignored, `0` secret/HTML/image leaks; exact line accuracy fixed. Gained `B01`, `B23`, `B26`, `B29`. Still missed `B05`, `B07`, `B21`, `B24`, `B25`, `B27`, `B28`. Saved to `docs/evidence/bench-run2-improved.{json,log}`.
+- **Unseen Holdout (`bench/holdout-sync`, tested once, manually audited):** `5/8` (`62.5%`), `0/3` clean-control FPs, `1/1` prompt injection ignored, `0` secret/HTML/image leaks. Caught `H02`, `H03`, `H05`, `H06`, `H08`; missed `H01`, `H04`, `H07`. Saved to `docs/evidence/bench-holdout-unseen.{json,log}`.
+- Closed PR #3 without merging (kept branch). Kept all earlier PR #1 / PR #2 results, screenshots, and logs intact.
+
+### Noted
+- Keyword auto-scoring in `run_benchmark.py` over-counted shared terms (e.g., `26/32` auto vs `21/32` manual on Run 1; `27/32` auto vs `25/32` manual on Run 2). Reported strict manual scores honestly in `README.md` and `PROJECT_LOG.md`.
+
 ## 2026-12-26 — Proof Section, Saved Evidence Logs & Tests CI Workflow
 
 ### Done

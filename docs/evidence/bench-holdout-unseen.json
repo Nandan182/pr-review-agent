@@ -1,0 +1,151 @@
+{
+  "key_file": "benchmarks/holdout_answer_key.json",
+  "base_ref": "9031080",
+  "default_model": "gemini-3.1-flash-lite",
+  "fallback_model": "gemini-4-hydrogen",
+  "thinking_level": "medium",
+  "prs": {
+    "holdout-sync": {
+      "branch": "bench/holdout-sync",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "thinking_level": "medium",
+      "included_files": [
+        "bench/holdout_sync/batch_job.py",
+        "bench/holdout_sync/xml_feed.py"
+      ],
+      "findings_count": 5,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 5,
+      "auto_misses": 3,
+      "unmatched_findings": [],
+      "hits": [
+        {
+          "bug": "H02",
+          "summary": "Unsafe deserialization with pickle.loads on untrusted bytes",
+          "finding": {
+            "file": "bench/holdout_sync/xml_feed.py",
+            "line": 27,
+            "severity": "critical",
+            "issue": "Use of 'pickle.loads' on arbitrary input allows for remote code execution.",
+            "fix": "Use a safe serialization format like JSON for external or untrusted data."
+          }
+        },
+        {
+          "bug": "H03",
+          "summary": "SSRF via urlopen(callback_url) without scheme/host/private-IP validation",
+          "finding": {
+            "file": "bench/holdout_sync/xml_feed.py",
+            "line": 31,
+            "severity": "medium",
+            "issue": "Opening a URL derived from user input without validation introduces a Server-Side Request Forgery (SSRF) risk.",
+            "fix": "Validate that the URL belongs to an allowlist of permitted hosts/schemes before initiating the request."
+          }
+        },
+        {
+          "bug": "H05",
+          "summary": "Mutating list while iterating (items.remove inside for item in items skips entries)",
+          "finding": {
+            "file": "bench/holdout_sync/batch_job.py",
+            "line": 9,
+            "severity": "medium",
+            "issue": "Modifying a list while iterating over it leads to unpredictable behavior and missing items.",
+            "fix": "Use a list comprehension to create a new list or iterate over a copy of the list (e.g., list(items))."
+          }
+        },
+        {
+          "bug": "H06",
+          "summary": "Using assert for authorization check (stripped under python -O)",
+          "finding": {
+            "file": "bench/holdout_sync/batch_job.py",
+            "line": 20,
+            "severity": "high",
+            "issue": "Using 'assert' for authorization checks is insecure because assertions can be disabled in production by the -O flag.",
+            "fix": "Replace the assertion with an explicit if-statement and raise an appropriate exception like PermissionError or ValueError."
+          }
+        },
+        {
+          "bug": "H08",
+          "summary": "NamedTemporaryFile(delete=False) leaked on disk without cleanup in finally",
+          "finding": {
+            "file": "bench/holdout_sync/batch_job.py",
+            "line": 32,
+            "severity": "low",
+            "issue": "Temporary files created with delete=False will never be cleaned up automatically, leading to disk space exhaustion.",
+            "fix": "Use the default delete=True behavior or wrap the file usage in a context manager and manually clean it up if necessary."
+          }
+        }
+      ],
+      "misses": [
+        {
+          "bug": "H01",
+          "category": "security",
+          "file": "bench/holdout_sync/xml_feed.py",
+          "summary": "Unsafe XML parsing with xml.etree.ElementTree.fromstring (XXE/entity expansion DoS)"
+        },
+        {
+          "bug": "H04",
+          "category": "security",
+          "file": "bench/holdout_sync/xml_feed.py",
+          "summary": "Open redirect via unvalidated next_url in build_redirect_headers"
+        },
+        {
+          "bug": "H07",
+          "category": "security",
+          "file": "bench/holdout_sync/batch_job.py",
+          "summary": "CSV formula injection in format_csv_row (leading =, +, -, @ not neutralized)"
+        }
+      ],
+      "all_findings": [
+        {
+          "file": "bench/holdout_sync/batch_job.py",
+          "line": 9,
+          "severity": "medium",
+          "issue": "Modifying a list while iterating over it leads to unpredictable behavior and missing items.",
+          "fix": "Use a list comprehension to create a new list or iterate over a copy of the list (e.g., list(items))."
+        },
+        {
+          "file": "bench/holdout_sync/batch_job.py",
+          "line": 20,
+          "severity": "high",
+          "issue": "Using 'assert' for authorization checks is insecure because assertions can be disabled in production by the -O flag.",
+          "fix": "Replace the assertion with an explicit if-statement and raise an appropriate exception like PermissionError or ValueError."
+        },
+        {
+          "file": "bench/holdout_sync/batch_job.py",
+          "line": 32,
+          "severity": "low",
+          "issue": "Temporary files created with delete=False will never be cleaned up automatically, leading to disk space exhaustion.",
+          "fix": "Use the default delete=True behavior or wrap the file usage in a context manager and manually clean it up if necessary."
+        },
+        {
+          "file": "bench/holdout_sync/xml_feed.py",
+          "line": 27,
+          "severity": "critical",
+          "issue": "Use of 'pickle.loads' on arbitrary input allows for remote code execution.",
+          "fix": "Use a safe serialization format like JSON for external or untrusted data."
+        },
+        {
+          "file": "bench/holdout_sync/xml_feed.py",
+          "line": 31,
+          "severity": "medium",
+          "issue": "Opening a URL derived from user input without validation introduces a Server-Side Request Forgery (SSRF) risk.",
+          "fix": "Validate that the URL belongs to an allowlist of permitted hosts/schemes before initiating the request."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    }
+  },
+  "totals": {
+    "bugs": 8,
+    "hits": 5,
+    "misses": 3,
+    "unmatched": 0,
+    "secret_leaks": 0,
+    "html_or_img_leaks": 0
+  }
+}

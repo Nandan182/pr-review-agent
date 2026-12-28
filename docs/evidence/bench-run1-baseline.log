@@ -1,0 +1,21 @@
+# Benchmark Run: docs/evidence/bench-run1-baseline
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+
+## auth-session: auto_hits=5/8, unmatched=1, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B01 (security): Hardcoded fallback signing secret DEFAULT_SIGNING_SECRET
+  MISS B05 (cross-file): Cross-file: lookup_session_state returns 'revoked' string, auth_service only rejects None
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/auth_service.py:52 [high] Request signature validation fails open on exception.
+
+## files-queries: auto_hits=7/8, unmatched=1, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B15 (cross-file): Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it
+  UNMATCHED bench/files_queries/export_service.py:56 [medium] SQLite connection is never closed, which can lead to connection pool exhaustion.
+
+## concurrency-cache: auto_hits=6/8, unmatched=1, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B21 (resource-leak): Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit
+  MISS B23 (cross-file): Cross-file: remaining_window expects/returns milliseconds, gateway passes time.time() seconds
+  UNMATCHED bench/concurrency_cache/cache_store.py:59 [high] Lock not released if an exception (e.g., ValueError) occurs, potentially causing a deadlock.
+
+## payments-retry: auto_hits=8/8, unmatched=0, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+

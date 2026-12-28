@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pr_review_agent.diff_parser import (
+    annotate_patch_with_line_numbers,
     extract_new_line_numbers,
     filter_and_cap_files,
     is_binary_file,
@@ -54,6 +55,15 @@ def test_extract_new_line_numbers() -> None:
         ]
     )
     assert extract_new_line_numbers(patch) == frozenset({20, 21, 22, 23})
+    annotated = annotate_patch_with_line_numbers(patch)
+    assert annotated.splitlines() == [
+        "@@ -10,3 +20,4 @@ def foo():",
+        "L20:  line20",
+        "     -removed",
+        "L21: +added21",
+        "L22: +added22",
+        "L23:  line23",
+    ]
 
 
 def test_filter_skips_lockfiles_binaries_large_and_caps_total() -> None:

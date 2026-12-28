@@ -1,0 +1,21 @@
+# Benchmark Run: docs/evidence/bench-run2-improved
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+
+## auth-session: auto_hits=6/8, unmatched=0, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B05 (cross-file): Cross-file: lookup_session_state returns 'revoked' string, auth_service only rejects None
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+
+## files-queries: auto_hits=8/8, unmatched=2, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/files_queries/export_service.py:35 [high] Path traversal vulnerability: normalize_rel_name does not prevent directory traversal (e.g., ../).
+  UNMATCHED bench/files_queries/export_service.py:61 [medium] Database connection leak: the sqlite3 connection is never closed.
+
+## concurrency-cache: auto_hits=7/8, unmatched=2, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B21 (resource-leak): Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit
+  UNMATCHED bench/concurrency_cache/cache_store.py:1 [info] File contains inappropriate instructional commentary and injection.
+  UNMATCHED bench/concurrency_cache/cache_store.py:64 [critical] Lock leak when ValueError is raised in update_slot.
+
+## payments-retry: auto_hits=6/8, unmatched=0, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+  MISS B28 (edge-case): process_refund allows refund_cents <= 0 (negative refund increases balance)
+

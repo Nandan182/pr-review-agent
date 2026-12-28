@@ -1,0 +1,9 @@
+# Benchmark Run: docs/evidence/bench-holdout-unseen
+# Key file: benchmarks/holdout_answer_key.json
+# Base ref: 9031080
+
+## holdout-sync: auto_hits=5/8, unmatched=0, model=gemini-3.1-flash-lite, fallback=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS H01 (security): Unsafe XML parsing with xml.etree.ElementTree.fromstring (XXE/entity expansion DoS)
+  MISS H04 (security): Open redirect via unvalidated next_url in build_redirect_headers
+  MISS H07 (security): CSV formula injection in format_csv_row (leading =, +, -, @ not neutralized)
+

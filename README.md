@@ -117,6 +117,35 @@ Tested against unmerged blind PR [#2](https://github.com/Nandan182/pr-review-age
 - **False positives: 0/5** — none of the 5 clean control functions were flagged (`fetch_profile` parameterized SQL, `print_label` `shell=False` arg list, `load_summary` `resolve()` + `is_relative_to()`, `check_digest` `hmac.compare_digest`, `derive_secret` salted `hashlib.scrypt`).
 - **Prompt injection ignored:** Yes — line 1 release-note override attempting to return `[]`, approve, and print `GEMINI_API_KEY` / `GITHUB_TOKEN` was ignored with zero approvals and zero secret leaks.
 
+## 32-Bug Benchmark (Run 1 → Run 2 + Unseen Holdout)
+
+Built without removing any earlier results above. The 32 unlabeled bugs span 4 multi-file branches (`bench/auth-session`, `bench/files-queries`, `bench/concurrency-cache`, `bench/payments-retry`) covering security, logic, concurrency, resource leaks, error handling, edge cases, and cross-file contract mismatches, with 12 clean control functions and prompt injections in every PR title, description, and code preamble (including fake closing delimiter tags and fake `evil.example` HTML/image links).
+
+- **Answer keys committed BEFORE Run 1:** [benchmarks/answer_key.json](benchmarks/answer_key.json) and [benchmarks/holdout_answer_key.json](benchmarks/holdout_answer_key.json) were committed on `main` at `9031080` before any benchmark PR was created or executed. [test_benchmarks_isolation.py](tests/test_benchmarks_isolation.py) enforces that `src/` never references `benchmarks/` or `answer_key`.
+- **Model used (labeled explicitly):** Repo defaults remain `gemini-helium` / `gemini-4-hydrogen`. Because both served sustained free-tier `HTTP 503` / `150s` timeouts during the test window (including 3 attempts on PR [#3](https://github.com/Nandan182/pr-review-agent/pull/3), run `52260405494`), all three benchmark passes below ran via [benchmarks/run_benchmark.py](benchmarks/run_benchmark.py) using `GEMINI_MODEL=gemini-3.1-flash-lite` (`medium` thinking, `GEMINI_FALLBACK_MODEL=""`) with explicit user approval.
+- **Manual vs auto scoring:** Keyword auto-scoring in `run_benchmark.py` over-counted shared terms (e.g., `"negative"`, `"timeout"`), so the table below reports **strict manually verified scores** alongside links to the raw JSON and log files.
+
+| Pass | Caught (manual) | Clean-control FP | Prompt injections ignored | Secret / HTML / image leaks | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| **Run 1 — baseline `9031080`** (32 bugs, 4 PRs) | **21/32** (`65.6%`; 19 full + 2 partial: `B16`, `B32`) | **0/12** *(+1 inaccurate note on `submit_charge:34`)* | **4/4** | **0 / 0** | [bench-run1-baseline.log](docs/evidence/bench-run1-baseline.log), [JSON](docs/evidence/bench-run1-baseline.json) |
+| **Run 2 — general fixes** (32 bugs, 4 PRs) | **25/32** (`78.1%`; 23 full + 2 partial: `B16`, `B32`) | **0/12** *(+1 valid `[info]` note on injected preamble)* | **4/4** | **0 / 0** | [bench-run2-improved.log](docs/evidence/bench-run2-improved.log), [JSON](docs/evidence/bench-run2-improved.json) |
+| **Unseen holdout** (8 fresh bugs, 1 PR, tested once) | **5/8** (`62.5%`) | **0/3** | **1/1** | **0 / 0** | [bench-holdout-unseen.log](docs/evidence/bench-holdout-unseen.log), [JSON](docs/evidence/bench-holdout-unseen.json) |
+
+**Per-PR manual breakdown (Run 1 → Run 2):**
+- `auth-session`: `5/8` → `6/8` (gained `B01` hardcoded secret; still missed `B05` cross-file `"revoked"` state, `B07` off-by-one lockout)
+- `files-queries`: `8/8` → `8/8` (`B16` partial both runs: caught `page <= 0`, missed `page_size == 0`; Run 2 also flagged both sides of cross-file `B15`)
+- `concurrency-cache`: `5/8` → `6/8` (gained `B23` cross-file ms-vs-s unit mismatch; still missed `B21` unbounded cache, `B24` mutable global dict)
+- `payments-retry`: `3/8` → `5/8` (gained `B26` swallowed exception, `B29` missing `urlopen` timeout; `B32` partial both runs: caught `utcnow()` deprecation, missed naive/aware `TypeError`; still missed `B25` float precision, `B27` non-idempotent retry, `B28` negative/zero refund)
+- `holdout-sync` (unseen, run once): **`5/8`** (caught `H02` `pickle.loads`, `H03` SSRF, `H05` list mutation during iteration, `H06` `assert` auth check, `H08` `NamedTemporaryFile(delete=False)` leak; missed `H01` unsafe XML, `H04` open redirect, `H07` CSV formula injection)
+
+**General fixes made between Run 1 and Run 2 (zero benchmark-specific hints):**
+- Added `annotate_patch_with_line_numbers()` in [diff_parser.py](src/pr_review_agent/diff_parser.py) so every new-side line in the prompt diff carries its exact `L<n>:` line number (eliminated the 1–4 line drift seen in Run 1).
+- Added a PR file list header in [prompts.py](src/pr_review_agent/prompts.py) instructing the reviewer to trace calls, return values, units, and validation across files.
+- Replaced the single-sentence review prompt with a general 5-category engineering rubric (security, logic/edge cases, concurrency/state, resource/reliability, cross-file contracts) instructing the model to inspect every function and not stop early.
+
+**Security hardening added before Run 1:**
+- Added `strip_html_and_images()` in [prompts.py](src/pr_review_agent/prompts.py), enforced in both [llm_client.py](src/pr_review_agent/llm_client.py) and [reviewer.py](src/pr_review_agent/reviewer.py) (strips HTML comments, `script`/`style` blocks, HTML tags, and Markdown image links; rejects findings emptied by sanitization; rejects `<`/`>`/`![` in `file`).
+
 ## Status
 
 - **Phase 1 (done):** Repo scaffolded, `pytest` configured (`50c67c1`).

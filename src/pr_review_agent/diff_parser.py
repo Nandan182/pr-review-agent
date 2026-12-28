@@ -187,6 +187,28 @@ def extract_new_line_numbers(patch: str) -> frozenset[int]:
     return frozenset(lines)
 
 
+def annotate_patch_with_line_numbers(patch: str) -> str:
+    """Prefix each new-side line in a unified diff with its exact line number for accurate review."""
+    output: list[str] = []
+    current_new_line: int | None = None
+
+    for raw_line in patch.splitlines():
+        match = _HUNK_HEADER_RE.match(raw_line)
+        if match:
+            current_new_line = int(match.group(1))
+            output.append(raw_line)
+            continue
+        if current_new_line is None:
+            output.append(raw_line)
+            continue
+        if raw_line.startswith("+") or raw_line.startswith(" "):
+            output.append(f"L{current_new_line}: {raw_line}")
+            current_new_line += 1
+        else:
+            output.append(f"     {raw_line}")
+    return "\n".join(output)
+
+
 def filter_and_cap_files(
     raw_files: Sequence[Mapping[str, Any]],
     *,
