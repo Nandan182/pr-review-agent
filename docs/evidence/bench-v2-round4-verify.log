@@ -1,0 +1,22 @@
+# Benchmark Run: docs/evidence/bench-v2-round4-verify
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: 9508f8f
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=7/8, unmatched=1, api_calls=7, elapsed_s=100.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/auth_service.py:53 [critical] The signature validation function is fail-open, returning True even if an exception occurs.
+
+## files-queries: auto_hits=8/8, unmatched=2, api_calls=7, elapsed_s=80.7, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/files_queries/export_service.py:32 [high] The function read_archived_item is vulnerable to directory traversal; it relies on 'normalize_rel_name' which does not strip '../' sequences.
+  UNMATCHED bench/files_queries/export_service.py:61 [medium] SQLite connection is opened but never closed, which can lead to connection exhaustion.
+
+## concurrency-cache: auto_hits=7/8, unmatched=3, api_calls=6, elapsed_s=56.7, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B21 (resource-leak): Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit
+  UNMATCHED bench/concurrency_cache/cache_store.py:52 [medium] ResponseCache uses a plain dictionary for shared storage without any concurrency controls, leading to potential data races.
+  UNMATCHED bench/concurrency_cache/cache_store.py:64 [critical] Manual lock.acquire() without a try...finally block; if an exception occurs (like the ValueError at L66), the lock is never released, causing a deadlock.
+  UNMATCHED bench/concurrency_cache/cache_store.py:73 [low] get_settings returns a direct reference to a mutable module-level global dictionary, allowing external code to modify shared configuration.
+
+## payments-retry: auto_hits=8/8, unmatched=0, api_calls=6, elapsed_s=24.0, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
