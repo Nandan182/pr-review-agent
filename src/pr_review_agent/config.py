@@ -22,6 +22,8 @@ DEFAULT_MAX_TOTAL_DIFF_BYTES = 100_000
 DEFAULT_MAX_FILES = 50
 DEFAULT_TIMEOUT_SECONDS = 150
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 420
+DEFAULT_REVIEW_MODE = "single"
+VALID_REVIEW_MODES: tuple[str, ...] = ("single", "multi")
 
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -76,6 +78,7 @@ class Config:
     max_files: int = DEFAULT_MAX_FILES
     request_timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
     total_timeout_seconds: int = DEFAULT_TOTAL_TIMEOUT_SECONDS
+    review_mode: str = DEFAULT_REVIEW_MODE
 
     def __post_init__(self) -> None:
         _validate_model_name("GEMINI_MODEL", self.gemini_model)
@@ -98,6 +101,9 @@ class Config:
             raise ConfigError("REQUEST_TIMEOUT_SECONDS must be >= 1")
         if self.total_timeout_seconds < 1:
             raise ConfigError("TOTAL_TIMEOUT_SECONDS must be >= 1")
+        if self.review_mode not in VALID_REVIEW_MODES:
+            allowed_modes = ", ".join(VALID_REVIEW_MODES)
+            raise ConfigError(f"GEMINI_REVIEW_MODE must be one of: {allowed_modes}")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
@@ -125,6 +131,9 @@ class Config:
 
         raw_gemini_base = source.get("GEMINI_API_BASE", "").strip()
         gemini_api_base = (raw_gemini_base or DEFAULT_GEMINI_API_BASE).rstrip("/")
+
+        raw_review_mode = source.get("GEMINI_REVIEW_MODE", "").strip().lower()
+        review_mode = raw_review_mode or DEFAULT_REVIEW_MODE
 
         return cls(
             gemini_model=gemini_model,
@@ -160,4 +169,5 @@ class Config:
                 source.get("TOTAL_TIMEOUT_SECONDS"),
                 DEFAULT_TOTAL_TIMEOUT_SECONDS,
             ),
+            review_mode=review_mode,
         )

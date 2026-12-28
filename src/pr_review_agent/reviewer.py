@@ -14,11 +14,21 @@ from pr_review_agent.diff_parser import SkippedFile, filter_and_cap_files
 from pr_review_agent.github_client import GitHubClient
 from pr_review_agent.llm_client import GeminiClient, ReviewFinding
 from pr_review_agent.prompts import (
+    SPECIALIZED_PASSES,
+    build_pass_system_instruction,
     build_review_prompt,
     contains_secret,
     redact_secrets,
     strip_html_and_images,
 )
+
+_SEVERITY_RANK: dict[str, int] = {
+    "critical": 5,
+    "high": 4,
+    "medium": 3,
+    "low": 2,
+    "info": 1,
+}
 
 _MARKER_PREFIX = "<!-- pr-review-agent:fp="
 _MARKER_RE = re.compile(r"<!--\s*pr-review-agent:fp=([0-9a-f]{16,64})\s*-->")
@@ -239,6 +249,57 @@ def filter_and_prepare_comments(
     return tuple(prepared), dropped_out_of_diff, dropped_secrets, dropped_duplicates, dropped_capped
 
 
+def _merge_findings(batches: Sequence[Sequence[ReviewFinding]]) -> tuple[ReviewFinding, ...]:
+    """Merge findings across specialized passes, keeping one best finding per (file, line)."""
+    best_by_loc: dict[tuple[str, int], ReviewFinding] = {}
+    for batch in batches:
+        for finding in batch:
+            key = (finding.file, finding.line)
+            existing = best_by_loc.get(key)
+            if existing is None:
+                best_by_loc[key] = finding
+                continue
+            new_rank = _SEVERITY_RANK.get(finding.severity, 0)
+            old_rank = _SEVERITY_RANK.get(existing.severity, 0)
+            if new_rank > old_rank or (
+                new_rank == old_rank and len(finding.issue) > len(existing.issue)
+            ):
+                best_by_loc[key] = finding
+    return tuple(
+        sorted(best_by_loc.values(), key=lambda f: (f.file, f.line, -_SEVERITY_RANK.get(f.severity, 0)))
+    )
+
+
+def _run_llm_passes(
+    llm: GeminiClient,
+    prompt: str,
+    *,
+    review_mode: str,
+) -> tuple[tuple[ReviewFinding, ...], str, bool, bool, str]:
+    if review_mode != "multi":
+        res = llm.review(prompt)
+        return res.findings, res.model_used, res.fallback_used, res.last_resort_used, res.thinking_level
+
+    batches: list[Sequence[ReviewFinding]] = []
+    model_used = ""
+    fallback_used = False
+    last_resort_used = False
+    thinking_level = ""
+    for _pass_name, pass_focus in SPECIALIZED_PASSES:
+        sys_prompt = build_pass_system_instruction(pass_focus)
+        try:
+            res = llm.review(prompt, system_instruction=sys_prompt)
+        except TypeError:
+            # Backward compatibility for minimal mock clients without system_instruction.
+            res = llm.review(prompt)
+        batches.append(res.findings)
+        model_used = res.model_used
+        fallback_used = fallback_used or res.fallback_used
+        last_resort_used = last_resort_used or res.last_resort_used
+        thinking_level = res.thinking_level
+    return _merge_findings(batches), model_used, fallback_used, last_resort_used, thinking_level
+
+
 def review_pull_request(
     repo: str,
     pr_number: int,
@@ -296,12 +357,16 @@ def review_pull_request(
         file_contents=file_contents,
         caller_index=caller_index,
     )
-    result = llm.review(prompt)
+    raw_findings, model_used, fallback_used, last_resort_used, thinking_level = _run_llm_passes(
+        llm,
+        prompt,
+        review_mode=config.review_mode,
+    )
 
     valid_lines_by_file = {item.filename: item.new_lines for item in filtered.files}
     scoped_findings = tuple(
         f
-        for f in result.findings
+        for f in raw_findings
         if f.file in valid_lines_by_file and f.line in valid_lines_by_file[f.file]
     )
 
@@ -311,7 +376,7 @@ def review_pull_request(
 
     prepared, dropped_out_of_diff, dropped_secrets, dropped_duplicates, dropped_capped = (
         filter_and_prepare_comments(
-            result.findings,
+            raw_findings,
             valid_lines_by_file=valid_lines_by_file,
             existing_comments=existing_comments,
             extra_secrets=extra_secrets,
@@ -323,12 +388,12 @@ def review_pull_request(
     if post_comments and prepared:
         summary_body = format_review_summary(
             comment_count=len(prepared),
-            model_used=result.model_used,
-            fallback_used=result.fallback_used,
-            thinking_level=result.thinking_level,
+            model_used=model_used,
+            fallback_used=fallback_used,
+            thinking_level=thinking_level,
             skipped_files_count=len(filtered.skipped),
             truncated=filtered.truncated,
-            last_resort_used=result.last_resort_used,
+            last_resort_used=last_resort_used,
         )
         if contains_secret(summary_body, extra_secrets=extra_secrets):
             summary_body = redact_secrets(summary_body, extra_secrets=extra_secrets)
@@ -350,9 +415,9 @@ def review_pull_request(
     return ReviewOutput(
         repo=repo,
         pr_number=pr_number,
-        model_used=result.model_used,
-        fallback_used=result.fallback_used,
-        thinking_level=result.thinking_level,
+        model_used=model_used,
+        fallback_used=fallback_used,
+        thinking_level=thinking_level,
         findings=scoped_findings,
         prepared_comments=prepared,
         included_files=included_files,
@@ -365,5 +430,5 @@ def review_pull_request(
         dropped_capped=dropped_capped,
         posted=posted,
         review_id=review_id,
-        last_resort_used=result.last_resort_used,
+        last_resort_used=last_resort_used,
     )

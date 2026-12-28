@@ -322,3 +322,44 @@ def test_format_review_summary_shows_model_tier() -> None:
         truncated=False,
     )
     assert "model: `gemini-3.1-flash-lite` (last-resort fallback), thinking: `medium`" in last_resort
+
+
+def test_multi_pass_mode_calls_all_specialized_passes_and_merges() -> None:
+    calls: list[str] = []
+
+    def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if "/contents/" in req.full_url:
+            return 404, b"{}"
+        if req.full_url.endswith("/pulls/9"):
+            return 200, _pr_meta()
+        return 200, _pr_files()
+
+    def fake_gemini(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        payload = json.loads(req.data.decode("utf-8"))  # type: ignore[union-attr]
+        sys_text = payload["systemInstruction"]["parts"][0]["text"]
+        calls.append(sys_text)
+        sev = "high" if len(calls) == 1 else "medium"
+        findings = [
+            {
+                "file": "src/auth.py",
+                "line": 2,
+                "severity": sev,
+                "issue": f"Finding from pass {len(calls)}.",
+                "fix": "Use hmac.compare_digest.",
+            }
+        ]
+        body = {"candidates": [{"content": {"parts": [{"text": json.dumps(findings)}]}}]}
+        return 200, json.dumps(body).encode("utf-8")
+
+    config = Config(gemini_api_key="fake-key-only", review_mode="multi")
+    out = review_pull_request(
+        "Nandan182/pr-review-agent",
+        9,
+        config,
+        github_client=GitHubClient(transport=fake_gh),
+        llm_client=GeminiClient(config, transport=fake_gemini),
+        post_comments=False,
+    )
+    assert len(calls) == 5
+    assert len(out.findings) == 1
+    assert out.findings[0].severity == "high"

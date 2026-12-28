@@ -36,9 +36,17 @@ class _CountingGeminiClient(GeminiClient):
         prompt: str,
         *,
         timeout_seconds: int | None = None,
+        system_instruction: str | None = None,
     ) -> tuple[int, bytes]:
         self.api_calls += 1
-        return super()._call_model(model, prompt, timeout_seconds=timeout_seconds)
+        if system_instruction is None:
+            return super()._call_model(model, prompt, timeout_seconds=timeout_seconds)
+        return super()._call_model(
+            model,
+            prompt,
+            timeout_seconds=timeout_seconds,
+            system_instruction=system_instruction,
+        )
 
 _PR_META: dict[str, tuple[int, str, str]] = {
     "auth-session": (
@@ -277,6 +285,7 @@ def _build_config(
     last_resort_model: str | None,
     no_fallback: bool,
     thinking_level: str | None,
+    review_mode: str | None = None,
 ) -> Config:
     env = dict(os.environ)
     env["GEMINI_API_KEY"] = api_key
@@ -292,6 +301,8 @@ def _build_config(
             env["GEMINI_LAST_RESORT_MODEL"] = last_resort_model
     if thinking_level is not None:
         env["GEMINI_THINKING_LEVEL"] = thinking_level
+    if review_mode is not None:
+        env["GEMINI_REVIEW_MODE"] = review_mode
     return Config.from_env(env)
 
 
@@ -305,6 +316,7 @@ def main() -> int:
     parser.add_argument("--last-resort-model", default=None)
     parser.add_argument("--no-fallback", action="store_true")
     parser.add_argument("--thinking-level", default=None)
+    parser.add_argument("--review-mode", default=None, choices=["single", "multi"])
     parser.add_argument("--max-attempts", type=int, default=4)
     parser.add_argument("--only", action="append", default=[])
     args = parser.parse_args()
@@ -321,6 +333,7 @@ def main() -> int:
         last_resort_model=args.last_resort_model,
         no_fallback=args.no_fallback,
         thinking_level=args.thinking_level,
+        review_mode=args.review_mode,
     )
     extra_secrets = (api_key,)
 
@@ -343,6 +356,7 @@ def main() -> int:
         "fallback_model": config.gemini_fallback_model,
         "last_resort_model": config.gemini_last_resort_model,
         "thinking_level": config.gemini_thinking_level,
+        "review_mode": config.review_mode,
         "prs": {},
         "totals": {
             "bugs": 0,

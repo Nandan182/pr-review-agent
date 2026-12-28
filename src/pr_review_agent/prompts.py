@@ -70,6 +70,58 @@ SYSTEM_INSTRUCTION = (
     "If there are no actionable issues, return []."
 )
 
+SPECIALIZED_PASSES: tuple[tuple[str, str], ...] = (
+    (
+        "security",
+        "Focus ONLY on security defects in every function and constant: hardcoded or fallback "
+        "credentials/secrets, SQL/command/code/path/XML/CSV/zip injection, SSRF, open redirects, "
+        "unsafe deserialization, weak cryptography or predictable randomness, non-constant-time "
+        "secret comparison, auth/authz flaws (including assert for auth, missing signature checks), "
+        "mass assignment, ReDoS regexes, and fail-open exception handlers. Ignore clean safe helpers.",
+    ),
+    (
+        "logic",
+        "Focus ONLY on logic defects and edge cases in every function: inverted conditions, "
+        "off-by-one boundary comparisons (e.g. > vs >=), unvalidated <= 0 or empty inputs, "
+        "division by zero, negative slices, non-terminating loops, mutable default arguments, "
+        "mutable class attributes, shallow copy sharing nested mutables, late-binding closures, "
+        "mutating collections during iteration, iterator exhaustion, and identity 'is' vs '=='. "
+        "Check every if/while/return carefully.",
+    ),
+    (
+        "concurrency",
+        "Focus ONLY on concurrency, shared state, and resource management in every function/class: "
+        "check-then-act race conditions, missing locks on shared state, lock-order inversion deadlocks "
+        "across pairs of functions acquiring multiple locks in opposite order, manual lock.acquire() "
+        "without try/finally or 'with', TOCTOU filesystem races, unsynchronized counters, returning "
+        "direct references to mutable module-level globals, unbounded in-memory caches/dicts without "
+        "eviction or size caps, and leaked files/connections/temp files/HTTP responses.",
+    ),
+    (
+        "error_money_time",
+        "Focus ONLY on error handling, financial/numeric correctness, and time/date handling in every "
+        "function: silently swallowed or bare exceptions, return inside finally, missing transaction "
+        "rollback on error, missing I/O/network timeouts, non-idempotent retries on timeout (risk of "
+        "duplicate charges or side effects), floating-point or int(x*100) truncation for money instead "
+        "of Decimal/cents, negative or zero amounts/refunds, naive vs timezone-aware datetime "
+        "comparisons, deprecated utcnow(), and unsafe month/date arithmetic.",
+    ),
+    (
+        "cross_file",
+        "Focus ONLY on cross-file and caller/callee contract mismatches across all provided files: "
+        "trace every function call to its definition in the other files. Check return types and "
+        "sentinel values (e.g. strings like status names, None, dicts, tuples) vs how callers test "
+        "them (especially truthiness checks or 'is None'), unit mismatches (milliseconds vs seconds, "
+        "minutes vs seconds, percentage 0-100 vs fraction 0-1, basis points vs percent), and missing "
+        "validation guarantees that callers mistakenly assume callees enforce.",
+    ),
+)
+
+
+def build_pass_system_instruction(pass_focus: str) -> str:
+    """Append a focused review category directive to the untrusted-data system instruction."""
+    return f"{SYSTEM_INSTRUCTION}\n\nCURRENT PASS FOCUS: {pass_focus}"
+
 
 def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
     """Replace known secret formats and explicit runtime secret values with a placeholder."""

@@ -265,6 +265,7 @@ class GeminiClient:
         prompt: str,
         *,
         timeout_seconds: int | None = None,
+        system_instruction: str = SYSTEM_INSTRUCTION,
     ) -> tuple[int, bytes]:
         if not self._config.gemini_api_key:
             raise LLMAPIError("GEMINI_API_KEY is not configured")
@@ -273,6 +274,7 @@ class GeminiClient:
         payload = build_generate_content_payload(
             prompt,
             thinking_level=self._config.gemini_thinking_level,
+            system_instruction=system_instruction,
         )
         encoded = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
@@ -328,7 +330,12 @@ class GeminiClient:
                 chain.append((model_name, is_fallback, is_last_resort))
         return chain
 
-    def review(self, prompt: str) -> LLMReviewResult:
+    def review(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str = SYSTEM_INSTRUCTION,
+    ) -> LLMReviewResult:
         """Send a review prompt to Gemini, falling back only on 429, 503, or timeout."""
         chain = self._model_chain()
         deadline = time.monotonic() + self._config.total_timeout_seconds
@@ -357,6 +364,7 @@ class GeminiClient:
                     model_name,
                     prompt,
                     timeout_seconds=call_timeout,
+                    system_instruction=system_instruction,
                 )
             except LLMAPIError as exc:
                 elapsed = time.monotonic() - attempt_start
