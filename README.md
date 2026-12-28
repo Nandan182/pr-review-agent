@@ -43,13 +43,15 @@ Every claim below links only to what the files, tests, PRs, and saved GitHub Act
 | --- | --- | --- |
 | `GEMINI_API_KEY` | *(required to run; skipped cleanly if absent)* | Passed via `x-goog-api-key` header (never URL query param) |
 | `GEMINI_MODEL` | `gemini-helium` | Primary Gemini model |
-| `GEMINI_FALLBACK_MODEL` | `gemini-4-hydrogen` | Fallback used only on HTTP `429` or `503` |
+| `GEMINI_FALLBACK_MODEL` | `gemini-4-hydrogen` | Fallback used only on HTTP `429`, `503`, or timeout (empty string disables) |
+| `GEMINI_LAST_RESORT_MODEL` | `gemini-3.1-flash-lite` | Last-resort fallback used only if earlier models return HTTP `429`, `503`, or time out (empty string disables) |
 | `GEMINI_THINKING_LEVEL` | `medium` | One of `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `GITHUB_TOKEN` | *(required when posting)* | Used for GitHub API reads and `COMMENT` review posting |
 | `MAX_FILE_DIFF_BYTES` | `20000` | Single-file patch size cap |
 | `MAX_TOTAL_DIFF_BYTES` | `100000` | Total diff size cap sent to Gemini |
 | `MAX_FILES` | `50` | Maximum number of files sent per review |
-| `REQUEST_TIMEOUT_SECONDS` | `150` | HTTP timeout for API calls (sized for Gemini medium thinking) |
+| `REQUEST_TIMEOUT_SECONDS` | `150` | Per-call HTTP timeout for API calls (sized for Gemini medium thinking) |
+| `TOTAL_TIMEOUT_SECONDS` | `420` | Total LLM time budget across the fallback chain (fits within the 8-minute workflow timeout) |
 
 ## Running Locally & Tests
 

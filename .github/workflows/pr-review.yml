@@ -42,5 +42,6 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-helium' }}
           GEMINI_FALLBACK_MODEL: ${{ vars.GEMINI_FALLBACK_MODEL || 'gemini-4-hydrogen' }}
+          GEMINI_LAST_RESORT_MODEL: ${{ vars.GEMINI_LAST_RESORT_MODEL || 'gemini-3.1-flash-lite' }}
           GEMINI_THINKING_LEVEL: ${{ vars.GEMINI_THINKING_LEVEL || 'medium' }}
         run: python -m pr_review_agent.main

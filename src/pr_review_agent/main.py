@@ -176,6 +176,7 @@ def main(
         "pr_number": result.pr_number,
         "model_used": result.model_used,
         "fallback_used": result.fallback_used,
+        "last_resort_used": result.last_resort_used,
         "thinking_level": result.thinking_level,
         "included_files": len(result.included_files),
         "skipped_files": len(result.skipped_files),

@@ -65,6 +65,7 @@ class ReviewOutput:
     dropped_capped: int = 0
     posted: bool = False
     review_id: int | None = None
+    last_resort_used: bool = False
 
 
 def compute_finding_fingerprint(path: str, line: int, issue: str) -> str:
@@ -92,9 +93,15 @@ def format_review_summary(
     thinking_level: str,
     skipped_files_count: int,
     truncated: bool,
+    last_resort_used: bool = False,
 ) -> str:
     """Build a concise, secret-free summary body for the single PR review."""
-    fallback_note = " (fallback)" if fallback_used else ""
+    if last_resort_used:
+        fallback_note = " (last-resort fallback)"
+    elif fallback_used:
+        fallback_note = " (fallback)"
+    else:
+        fallback_note = ""
     trunc_note = " Some files were omitted due to size or file caps." if truncated else ""
     plural = "comment" if comment_count == 1 else "comments"
     return (
@@ -307,6 +314,7 @@ def review_pull_request(
             thinking_level=result.thinking_level,
             skipped_files_count=len(filtered.skipped),
             truncated=filtered.truncated,
+            last_resort_used=result.last_resort_used,
         )
         if contains_secret(summary_body, extra_secrets=extra_secrets):
             summary_body = redact_secrets(summary_body, extra_secrets=extra_secrets)
@@ -343,4 +351,5 @@ def review_pull_request(
         dropped_capped=dropped_capped,
         posted=posted,
         review_id=review_id,
+        last_resort_used=result.last_resort_used,
     )

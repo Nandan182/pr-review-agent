@@ -57,6 +57,11 @@ def test_workflow_has_no_expression_interpolation_in_run_lines() -> None:
             assert "${{" not in stripped, f"Untrusted expression inside run line: {stripped}"
 
 
+def test_workflow_configures_last_resort_model_via_env() -> None:
+    content = WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "GEMINI_LAST_RESORT_MODEL: ${{ vars.GEMINI_LAST_RESORT_MODEL || 'gemini-3.1-flash-lite' }}" in content
+
+
 def test_tests_workflow_is_minimal_and_sha_pinned() -> None:
     tests_workflow = WORKFLOW_PATH.parent / "tests.yml"
     content = tests_workflow.read_text(encoding="utf-8")

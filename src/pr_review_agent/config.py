@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 DEFAULT_GEMINI_MODEL = "gemini-helium"
 DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_LAST_RESORT_MODEL = "gemini-3.1-flash-lite"
 DEFAULT_THINKING_LEVEL = "medium"
 VALID_THINKING_LEVELS: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
 
@@ -20,6 +21,7 @@ DEFAULT_MAX_FILE_DIFF_BYTES = 20_000
 DEFAULT_MAX_TOTAL_DIFF_BYTES = 100_000
 DEFAULT_MAX_FILES = 50
 DEFAULT_TIMEOUT_SECONDS = 150
+DEFAULT_TOTAL_TIMEOUT_SECONDS = 420
 
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -63,6 +65,7 @@ class Config:
 
     gemini_model: str = DEFAULT_GEMINI_MODEL
     gemini_fallback_model: str = DEFAULT_GEMINI_FALLBACK_MODEL
+    gemini_last_resort_model: str = DEFAULT_GEMINI_LAST_RESORT_MODEL
     gemini_thinking_level: str = DEFAULT_THINKING_LEVEL
     gemini_api_key: str = field(default="", repr=False)
     github_token: str = field(default="", repr=False)
@@ -72,11 +75,14 @@ class Config:
     max_total_diff_bytes: int = DEFAULT_MAX_TOTAL_DIFF_BYTES
     max_files: int = DEFAULT_MAX_FILES
     request_timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
+    total_timeout_seconds: int = DEFAULT_TOTAL_TIMEOUT_SECONDS
 
     def __post_init__(self) -> None:
         _validate_model_name("GEMINI_MODEL", self.gemini_model)
         if self.gemini_fallback_model != "":
             _validate_model_name("GEMINI_FALLBACK_MODEL", self.gemini_fallback_model)
+        if self.gemini_last_resort_model != "":
+            _validate_model_name("GEMINI_LAST_RESORT_MODEL", self.gemini_last_resort_model)
         if self.gemini_thinking_level not in VALID_THINKING_LEVELS:
             allowed = ", ".join(VALID_THINKING_LEVELS)
             raise ConfigError(f"GEMINI_THINKING_LEVEL must be one of: {allowed}")
@@ -90,6 +96,8 @@ class Config:
             raise ConfigError("MAX_FILES must be >= 1")
         if self.request_timeout_seconds < 1:
             raise ConfigError("REQUEST_TIMEOUT_SECONDS must be >= 1")
+        if self.total_timeout_seconds < 1:
+            raise ConfigError("TOTAL_TIMEOUT_SECONDS must be >= 1")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
@@ -104,6 +112,11 @@ class Config:
         else:
             gemini_fallback_model = DEFAULT_GEMINI_FALLBACK_MODEL
 
+        if "GEMINI_LAST_RESORT_MODEL" in source:
+            gemini_last_resort_model = source["GEMINI_LAST_RESORT_MODEL"].strip()
+        else:
+            gemini_last_resort_model = DEFAULT_GEMINI_LAST_RESORT_MODEL
+
         raw_thinking = source.get("GEMINI_THINKING_LEVEL", "").strip().lower()
         gemini_thinking_level = raw_thinking or DEFAULT_THINKING_LEVEL
 
@@ -116,6 +129,7 @@ class Config:
         return cls(
             gemini_model=gemini_model,
             gemini_fallback_model=gemini_fallback_model,
+            gemini_last_resort_model=gemini_last_resort_model,
             gemini_thinking_level=gemini_thinking_level,
             gemini_api_key=source.get("GEMINI_API_KEY", "").strip(),
             github_token=source.get("GITHUB_TOKEN", "").strip(),
@@ -140,5 +154,10 @@ class Config:
                 "REQUEST_TIMEOUT_SECONDS",
                 source.get("REQUEST_TIMEOUT_SECONDS"),
                 DEFAULT_TIMEOUT_SECONDS,
+            ),
+            total_timeout_seconds=_parse_positive_int(
+                "TOTAL_TIMEOUT_SECONDS",
+                source.get("TOTAL_TIMEOUT_SECONDS"),
+                DEFAULT_TOTAL_TIMEOUT_SECONDS,
             ),
         )

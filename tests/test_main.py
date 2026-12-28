@@ -124,4 +124,7 @@ def test_dry_run_calls_reviewer_with_post_comments_false(capsys: pytest.CaptureF
     assert "super-secret-never-print" not in out
     data = json.loads(out)
     assert data["status"] == "ok"
+    assert data["model_used"] == "gemini-helium"
+    assert data["fallback_used"] is False
+    assert data["last_resort_used"] is False
     assert data["posted"] is False

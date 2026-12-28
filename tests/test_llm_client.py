@@ -78,6 +78,7 @@ def test_primary_call_uses_header_medium_thinking_no_tools_and_strict_schema() -
 
     assert result.model_used == "gemini-helium"
     assert result.fallback_used is False
+    assert result.last_resort_used is False
     assert result.thinking_level == "medium"
     assert len(result.findings) == 1
     assert result.findings[0].file == "src/app.py"
@@ -103,8 +104,134 @@ def test_fallback_triggers_on_429_and_503(status_code: int) -> None:
     assert "gemini-4-hydrogen" in models_called[1]
     assert result.model_used == "gemini-4-hydrogen"
     assert result.fallback_used is True
+    assert result.last_resort_used is False
     assert result.thinking_level == "low"
     assert result.findings == ()
+
+
+def test_last_resort_fallback_after_429_and_503(capsys: pytest.CaptureFixture[str]) -> None:
+    models_called: list[str] = []
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        models_called.append(req.full_url)
+        if "gemini-helium" in req.full_url:
+            return 429, b'{"error": {"message": "rate limited"}}'
+        if "gemini-4-hydrogen" in req.full_url:
+            return 503, b'{"error": {"message": "overloaded"}}'
+        return 200, _gemini_ok_body("[]")
+
+    client = GeminiClient(_make_config(), transport=fake_transport)
+    result = client.review("prompt")
+
+    assert len(models_called) == 3
+    assert "gemini-helium" in models_called[0]
+    assert "gemini-4-hydrogen" in models_called[1]
+    assert "gemini-3.1-flash-lite" in models_called[2]
+    assert result.model_used == "gemini-3.1-flash-lite"
+    assert result.fallback_used is True
+    assert result.last_resort_used is True
+    assert result.thinking_level == "medium"
+
+    err = capsys.readouterr().err
+    assert "fake-gemini-key-test-only" not in err
+    entries = [json.loads(line) for line in err.strip().splitlines()]
+    assert [(e["model"], e["status"], e["fallback"], e["last_resort"]) for e in entries] == [
+        ("gemini-helium", 429, False, False),
+        ("gemini-4-hydrogen", 503, True, False),
+        ("gemini-3.1-flash-lite", 200, True, True),
+    ]
+
+
+def test_last_resort_fallback_on_timeouts_and_caps_timeout(capsys: pytest.CaptureFixture[str]) -> None:
+    from unittest.mock import patch
+
+    calls: list[tuple[str, int]] = []
+    # deadline = 0 + 320 = 320; attempt 1 starts at 0, times out at 150; attempt 2 starts at 150, times out at 300;
+    # attempt 3 starts at 300 so remaining budget is 20s (< request_timeout_seconds=150).
+    ticks = iter([0.0, 0.0, 0.0, 150.0, 150.0, 150.0, 150.0, 300.0, 300.0, 300.0, 300.0, 305.0])
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        calls.append((req.full_url, timeout))
+        if "gemini-3.1-flash-lite" not in req.full_url:
+            raise LLMAPIError("Timeout while calling Gemini API", is_timeout=True)
+        return 200, _gemini_ok_body("[]")
+
+    cfg = _make_config(request_timeout_seconds=150, total_timeout_seconds=320)
+    with patch("pr_review_agent.llm_client.time.monotonic", side_effect=lambda: next(ticks)):
+        result = GeminiClient(cfg, transport=fake_transport).review("prompt")
+
+    assert [timeout for _, timeout in calls] == [150, 150, 20]
+    assert result.model_used == "gemini-3.1-flash-lite"
+    assert result.fallback_used is True
+    assert result.last_resort_used is True
+    entries = [json.loads(line) for line in capsys.readouterr().err.strip().splitlines()]
+    assert [(e["model"], e["status"], e["last_resort"]) for e in entries] == [
+        ("gemini-helium", "timeout", False),
+        ("gemini-4-hydrogen", "timeout", False),
+        ("gemini-3.1-flash-lite", 200, True),
+    ]
+
+
+def test_total_timeout_budget_stops_fallback_chain() -> None:
+    from unittest.mock import patch
+
+    calls = 0
+    ticks = iter([0.0, 0.0, 0.0, 200.0, 200.0])
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        nonlocal calls
+        calls += 1
+        raise LLMAPIError("Timeout while calling Gemini API", is_timeout=True)
+
+    cfg = _make_config(request_timeout_seconds=150, total_timeout_seconds=100)
+    with patch("pr_review_agent.llm_client.time.monotonic", side_effect=lambda: next(ticks)):
+        with pytest.raises(LLMAPIError) as exc_info:
+            GeminiClient(cfg, transport=fake_transport).review("prompt")
+
+    assert calls == 1
+    assert exc_info.value.is_timeout is True
+
+
+def test_empty_last_resort_disables_it_and_duplicates_are_skipped() -> None:
+    models_called: list[str] = []
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        models_called.append(req.full_url)
+        return 503, b"overloaded"
+
+    cfg_no_last = _make_config(gemini_last_resort_model="")
+    with pytest.raises(LLMAPIError) as exc_info:
+        GeminiClient(cfg_no_last, transport=fake_transport).review("prompt")
+    assert exc_info.value.status_code == 503
+    assert len(models_called) == 2
+
+    models_called.clear()
+    cfg_dupes = _make_config(
+        gemini_model="gemini-helium",
+        gemini_fallback_model="gemini-helium",
+        gemini_last_resort_model="gemini-3.1-flash-lite",
+    )
+    with pytest.raises(LLMAPIError):
+        GeminiClient(cfg_dupes, transport=fake_transport).review("prompt")
+    assert len(models_called) == 2
+    assert "gemini-helium" in models_called[0]
+    assert "gemini-3.1-flash-lite" in models_called[1]
+
+
+def test_non_retryable_on_fallback_does_not_try_last_resort() -> None:
+    models_called: list[str] = []
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        models_called.append(req.full_url)
+        if "gemini-helium" in req.full_url:
+            return 503, b"overloaded"
+        return 500, b"server error"
+
+    with pytest.raises(LLMAPIError) as exc_info:
+        GeminiClient(_make_config(), transport=fake_transport).review("prompt")
+    assert exc_info.value.status_code == 500
+    assert len(models_called) == 2
+    assert "gemini-3.1-flash-lite" not in " ".join(models_called)
 
 
 @pytest.mark.parametrize("status_code", [400, 401, 403, 404, 500])
@@ -198,6 +325,7 @@ def test_missing_api_key_fails_cleanly() -> None:
 
 
 def test_default_transport_wraps_timeout_as_llm_api_error() -> None:
+    import urllib.error
     from unittest.mock import MagicMock, patch
 
     from pr_review_agent.llm_client import _default_transport
@@ -206,8 +334,21 @@ def test_default_transport_wraps_timeout_as_llm_api_error() -> None:
     fake_opener = MagicMock()
     fake_opener.open.side_effect = TimeoutError("The read operation timed out")
     with patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener):
-        with pytest.raises(LLMAPIError, match="timeout"):
+        with pytest.raises(LLMAPIError, match="Timeout") as exc_info:
             _default_transport(req, 5)
+    assert exc_info.value.is_timeout is True
+
+    fake_opener.open.side_effect = urllib.error.URLError(TimeoutError("timed out"))
+    with patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener):
+        with pytest.raises(LLMAPIError, match="Timeout") as exc_info:
+            _default_transport(req, 5)
+    assert exc_info.value.is_timeout is True
+
+    fake_opener.open.side_effect = urllib.error.URLError("dns lookup failed")
+    with patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener):
+        with pytest.raises(LLMAPIError, match="Network error") as exc_info:
+            _default_transport(req, 5)
+    assert exc_info.value.is_timeout is False
 
 
 def test_attempt_logging_never_leaks_api_key(capsys: pytest.CaptureFixture[str]) -> None:

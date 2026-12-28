@@ -12,6 +12,7 @@ from pr_review_agent.llm_client import GeminiClient, ReviewFinding
 from pr_review_agent.reviewer import (
     compute_finding_fingerprint,
     filter_and_prepare_comments,
+    format_review_summary,
     review_pull_request,
 )
 
@@ -92,6 +93,7 @@ def test_review_pull_request_mocked_end_to_end_dry_run_never_posts() -> None:
     assert output.posted is False
     assert output.model_used == "gemini-helium"
     assert output.fallback_used is False
+    assert output.last_resort_used is False
     assert output.thinking_level == "medium"
     assert output.included_files == ("src/auth.py",)
     assert {s.filename for s in output.skipped_files} == {"uv.lock", "logo.png"}
@@ -281,3 +283,38 @@ def test_skips_gemini_call_when_all_files_filtered_out() -> None:
     assert output.included_files == ()
     assert output.posted is False
     assert len(output.skipped_files) == 1
+
+
+def test_format_review_summary_shows_model_tier() -> None:
+    primary = format_review_summary(
+        comment_count=1,
+        model_used="gemini-helium",
+        fallback_used=False,
+        last_resort_used=False,
+        thinking_level="medium",
+        skipped_files_count=0,
+        truncated=False,
+    )
+    assert "model: `gemini-helium`, thinking: `medium`" in primary
+
+    fallback = format_review_summary(
+        comment_count=2,
+        model_used="gemini-4-hydrogen",
+        fallback_used=True,
+        last_resort_used=False,
+        thinking_level="medium",
+        skipped_files_count=1,
+        truncated=False,
+    )
+    assert "model: `gemini-4-hydrogen` (fallback), thinking: `medium`" in fallback
+
+    last_resort = format_review_summary(
+        comment_count=3,
+        model_used="gemini-3.1-flash-lite",
+        fallback_used=True,
+        last_resort_used=True,
+        thinking_level="medium",
+        skipped_files_count=0,
+        truncated=False,
+    )
+    assert "model: `gemini-3.1-flash-lite` (last-resort fallback), thinking: `medium`" in last_resort

@@ -2,6 +2,24 @@
 
 No secrets, tokens, or credentials belong in this file.
 
+## 2026-12-28 — Last-Resort Fallback (`gemini-3.1-flash-lite`) & Timeout Budget
+
+### Done
+- `src/pr_review_agent/config.py`: added `DEFAULT_GEMINI_LAST_RESORT_MODEL = "gemini-3.1-flash-lite"` (`GEMINI_LAST_RESORT_MODEL`, empty disables, validated via `_validate_model_name`) and `DEFAULT_TOTAL_TIMEOUT_SECONDS = 420` (`TOTAL_TIMEOUT_SECONDS`, `>= 1`).
+- `src/pr_review_agent/llm_client.py`:
+  - Added `is_timeout: bool = False` to `LLMAPIError` and separated `TimeoutError` (including `URLError` wrapping `TimeoutError`) from other network errors in `_default_transport`.
+  - Added deduplicated 3-tier fallback chain (`gemini-helium` → `gemini-4-hydrogen` → `gemini-3.1-flash-lite`), advancing only on HTTP `429`, `503`, or timeout while respecting `total_timeout_seconds` and capping each call timeout to remaining budget.
+  - Added `last_resort_used` to `LLMReviewResult` and `last_resort` (plus `"timeout"` status) to safe stderr JSON `llm_attempt` logs (zero secrets/PR content).
+- `src/pr_review_agent/reviewer.py`: added `last_resort_used` to `ReviewOutput` and updated `format_review_summary` to display `(last-resort fallback)`, `(fallback)`, or plain primary model name.
+- `src/pr_review_agent/main.py`: added `last_resort_used` alongside `model_used`, `fallback_used`, and `thinking_level` in stdout summary JSON.
+- `.github/workflows/pr-review.yml`: passed `GEMINI_LAST_RESORT_MODEL: ${{ vars.GEMINI_LAST_RESORT_MODEL || 'gemini-3.1-flash-lite' }}` via `env:` while keeping all security invariants unchanged.
+- Added/updated unit tests in `tests/test_config.py`, `tests/test_llm_client.py`, `tests/test_reviewer.py`, `tests/test_main.py`, and `tests/test_workflow.py`.
+- Updated `README.md` Configuration table (kept all existing Demo, Proof, and Benchmark results intact).
+- Verification: `pytest -v` (`71 passed in 0.76s`), `pip-audit` (no known vulns), `bandit -r src -l -i` (0 issues), `semgrep` (`211 rules on 18 files: 0 findings`), `zizmor --offline --persona=pedantic` (0 findings, 1 suppressed auditor-only `secrets-outside-env`), `gitleaks git . --redact=100` (22 commits scanned, no leaks found).
+
+### Pending
+- Live real-PR verification in GitHub Actions after pushing `main`.
+
 ## 2026-12-26 — Phase 1: Inspect, Propose Structure, and Set Up Test Runner
 
 ### Repo inspection

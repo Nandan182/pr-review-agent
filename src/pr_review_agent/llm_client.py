@@ -44,9 +44,16 @@ FINDINGS_RESPONSE_SCHEMA: dict[str, Any] = {
 class LLMAPIError(RuntimeError):
     """Raised when the Gemini API call fails."""
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        is_timeout: bool = False,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.is_timeout = is_timeout
 
 
 class LLMValidationError(ValueError):
@@ -72,6 +79,7 @@ class LLMReviewResult:
     model_used: str
     fallback_used: bool
     thinking_level: str
+    last_resort_used: bool = False
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -101,8 +109,14 @@ def _default_transport(request: urllib.request.Request, timeout: int) -> tuple[i
     except urllib.error.HTTPError as exc:
         body = exc.read(4096) if exc.fp is not None else b""
         return int(exc.code), body
-    except (TimeoutError, OSError, urllib.error.URLError) as exc:
-        raise LLMAPIError("Network error or timeout while calling Gemini API") from exc
+    except TimeoutError as exc:
+        raise LLMAPIError("Timeout while calling Gemini API", is_timeout=True) from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise LLMAPIError("Timeout while calling Gemini API", is_timeout=True) from exc
+        raise LLMAPIError("Network error while calling Gemini API") from exc
+    except OSError as exc:
+        raise LLMAPIError("Network error while calling Gemini API") from exc
 
 
 def build_generate_content_payload(
@@ -234,7 +248,7 @@ def parse_and_validate_findings(
 
 
 class GeminiClient:
-    """Tool-free Gemini client supporting configurable thinking and 429/503 model fallback."""
+    """Tool-free Gemini client supporting configurable thinking and 429/503/timeout fallback."""
 
     def __init__(
         self,
@@ -245,7 +259,13 @@ class GeminiClient:
         self._config = config
         self._transport = transport or _default_transport
 
-    def _call_model(self, model: str, prompt: str) -> tuple[int, bytes]:
+    def _call_model(
+        self,
+        model: str,
+        prompt: str,
+        *,
+        timeout_seconds: int | None = None,
+    ) -> tuple[int, bytes]:
         if not self._config.gemini_api_key:
             raise LLMAPIError("GEMINI_API_KEY is not configured")
 
@@ -264,9 +284,22 @@ class GeminiClient:
             },
             method="POST",
         )
-        return self._transport(request, self._config.request_timeout_seconds)
+        timeout = (
+            self._config.request_timeout_seconds
+            if timeout_seconds is None
+            else timeout_seconds
+        )
+        return self._transport(request, timeout)
 
-    def _log_attempt(self, model: str, status: int, elapsed_s: float, *, fallback: bool) -> None:
+    def _log_attempt(
+        self,
+        model: str,
+        status: int | str,
+        elapsed_s: float,
+        *,
+        fallback: bool,
+        last_resort: bool,
+    ) -> None:
         print(
             json.dumps(
                 {
@@ -275,29 +308,82 @@ class GeminiClient:
                     "status": status,
                     "elapsed_s": round(elapsed_s, 1),
                     "fallback": fallback,
+                    "last_resort": last_resort,
                 }
             ),
             file=sys.stderr,
         )
 
+    def _model_chain(self) -> list[tuple[str, bool, bool]]:
+        chain: list[tuple[str, bool, bool]] = []
+        seen: set[str] = set()
+        candidates = (
+            (self._config.gemini_model, False, False),
+            (self._config.gemini_fallback_model, True, False),
+            (self._config.gemini_last_resort_model, True, True),
+        )
+        for model_name, is_fallback, is_last_resort in candidates:
+            if model_name and model_name not in seen:
+                seen.add(model_name)
+                chain.append((model_name, is_fallback, is_last_resort))
+        return chain
+
     def review(self, prompt: str) -> LLMReviewResult:
-        """Send a review prompt to Gemini, falling back only on 429 or 503."""
-        primary = self._config.gemini_model
-        fallback = self._config.gemini_fallback_model
-        model_used = primary
+        """Send a review prompt to Gemini, falling back only on 429, 503, or timeout."""
+        chain = self._model_chain()
+        deadline = time.monotonic() + self._config.total_timeout_seconds
+        model_used = chain[0][0]
         fallback_used = False
+        last_resort_used = False
+        status: int | None = None
+        raw_body = b""
 
-        t0 = time.monotonic()
-        status, raw_body = self._call_model(primary, prompt)
-        self._log_attempt(primary, status, time.monotonic() - t0, fallback=False)
-        if status in FALLBACK_STATUS_CODES and fallback and fallback != primary:
-            model_used = fallback
-            fallback_used = True
-            t1 = time.monotonic()
-            status, raw_body = self._call_model(fallback, prompt)
-            self._log_attempt(fallback, status, time.monotonic() - t1, fallback=True)
+        for idx, (model_name, is_fallback, is_last_resort) in enumerate(chain):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LLMAPIError(
+                    f"Total Gemini API timeout budget exhausted before calling model '{model_name}'",
+                    is_timeout=True,
+                )
+            call_timeout = max(1, min(self._config.request_timeout_seconds, int(remaining)))
+            model_used = model_name
+            fallback_used = is_fallback
+            last_resort_used = is_last_resort
+            has_next = idx + 1 < len(chain)
 
-        if status < 200 or status >= 300:
+            attempt_start = time.monotonic()
+            try:
+                status, raw_body = self._call_model(
+                    model_name,
+                    prompt,
+                    timeout_seconds=call_timeout,
+                )
+            except LLMAPIError as exc:
+                elapsed = time.monotonic() - attempt_start
+                if exc.is_timeout:
+                    self._log_attempt(
+                        model_name,
+                        "timeout",
+                        elapsed,
+                        fallback=is_fallback,
+                        last_resort=is_last_resort,
+                    )
+                    if has_next and (deadline - time.monotonic()) > 0:
+                        continue
+                raise
+
+            self._log_attempt(
+                model_name,
+                status,
+                time.monotonic() - attempt_start,
+                fallback=is_fallback,
+                last_resort=is_last_resort,
+            )
+            if status in FALLBACK_STATUS_CODES and has_next and (deadline - time.monotonic()) > 0:
+                continue
+            break
+
+        if status is None or status < 200 or status >= 300:
             raise LLMAPIError(
                 f"Gemini API request for model '{model_used}' failed with HTTP {status}",
                 status_code=status,
@@ -319,4 +405,5 @@ class GeminiClient:
             model_used=model_used,
             fallback_used=fallback_used,
             thinking_level=self._config.gemini_thinking_level,
+            last_resort_used=last_resort_used,
         )
