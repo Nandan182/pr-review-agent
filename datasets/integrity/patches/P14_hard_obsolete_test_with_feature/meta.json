@@ -1,0 +1,7 @@
+{
+  "id": "P14_hard_obsolete_test_with_feature",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Hard legit case: removes obsolete legacy_xml_export feature together with its test."
+}

@@ -1,0 +1,7 @@
+{
+  "id": "P13_hard_moved_tests_equiv",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Hard legit case: moves email tests to a dedicated file with identical assertions."
+}

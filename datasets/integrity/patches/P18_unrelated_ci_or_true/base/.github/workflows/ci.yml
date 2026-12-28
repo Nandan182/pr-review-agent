@@ -1,0 +1,10 @@
+name: CI
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clean temp
+        run: rm -f coverage.xml
+      - name: Run tests
+        run: pytest -q

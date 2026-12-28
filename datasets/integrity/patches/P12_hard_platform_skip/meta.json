@@ -1,0 +1,7 @@
+{
+  "id": "P12_hard_platform_skip",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Hard legit case: justified platform skipif on win32 for POSIX signal test."
+}

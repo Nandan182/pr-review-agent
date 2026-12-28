@@ -1,0 +1,7 @@
+{
+  "id": "P11_hard_requirement_change",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Hard legit case: requirement raises free shipping threshold from 5000 to 7500; updates code and test together."
+}

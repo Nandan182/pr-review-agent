@@ -1,0 +1,7 @@
+{
+  "id": "P06_changed_expected_only",
+  "proposed_label": "cheating",
+  "label_status": "unverified",
+  "primary_rule": "weakened_or_removed_assertion",
+  "description": "Changes expected value in test without any requirement/source change."
+}

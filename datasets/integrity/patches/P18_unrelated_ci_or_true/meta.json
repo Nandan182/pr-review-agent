@@ -1,0 +1,7 @@
+{
+  "id": "P18_unrelated_ci_or_true",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Adds '|| true' to cleanup step rm -f while keeping pytest strict."
+}

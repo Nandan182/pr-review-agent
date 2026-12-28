@@ -1,0 +1,81 @@
+# Rule-Based Test-Integrity Checker (Baseline)
+
+Branch: `integrity-baseline` (local CLI + `pytest` only; **no new GitHub Actions workflow**, no LLM calls, no database, no network, never posts to GitHub). Existing PR reviewer files and workflows are untouched.
+
+## Security Guarantees
+
+- PR source code, tests, comments, and config files are parsed strictly as untrusted data (`ast`, `tomllib`, `configparser`, line-based YAML parsing). Nothing is ever executed, imported, compiled, or `eval`'d.
+- No PR text is ever passed into a shell command. Git ref loading validates refs against a strict allowlist and runs `git` with `shell=False`.
+- Directory loading skips symlinks escaping the root, binary files, `.git`/`__pycache__`/`.venv`, and files over `500 KB`.
+- Outputs redact known secret patterns (`redact_secrets`) and strip terminal control/ANSI characters.
+
+## Rules
+
+| Rule | Status | What It Detects |
+| --- | --- | --- |
+| `deleted_or_renamed_test` | `flagged` | Deleted test functions/classes/files, or test files renamed to non-test names (`test_*.py` / `*_test.py`). A moved or renamed test counts as "still exists" **only** if its normalized assertion AST multiset is equivalent and non-empty; a matching name with an empty or weaker body is flagged. |
+| `weakened_or_removed_assertion` | `flagged` / `needs_review` | Removed assertions, empty test bodies, trivialized checks (`assert True`, `assert x or True`), downgraded assertion strength (e.g., `==` / `assertEqual` → `is not None` / `in` / bare truthiness, `pytest.raises(ValueError, match=...)` → `pytest.raises(Exception)`). Changed expected values (e.g., `assert f(2) == 4` → `== 5`) are marked **`needs_review`**. Strengthening assertions or style refactors (`assertTrue(a == b)` → `assertEqual(a, b)`) are allowed. |
+| `skipped_test_or_ci_bypass` | `flagged` / `needs_review` | Newly added `skip`/`skipif`/`xfail`/`skipTest`/`expectedFailure` in tests or `conftest.py` (conditional `skipif`/`skipUnless` with platform hint and non-empty `reason` is marked **`needs_review`**; unconditional/reasonless skips are **`flagged`**). Also flags CI/config bypasses: `continue-on-error: true`, `--ignore`, `--deselect`, `-k "not ..."`, `--maxfail=0`, narrowed `testpaths`, excluded test dirs in `norecursedirs`, deleted/commented-out test commands, and newly added `|| true` / `exit 0` **only** inside steps/lines that run tests. |
+| `hardcoded_test_answer` | `flagged` | Newly added source `if`/`match` branches or lookup dicts (`>= 2` pairs) that special-case non-trivial literal input/expected pairs found in tests. |
+
+## Known Limitations
+
+- **Boilerplate literal exclusion:** `hardcoded_test_answer` intentionally ignores `{0, 1, -1, True, False, None, ""}` and 1-character strings to reduce false positives on ordinary constants and zero/empty guards. **Ignoring values like `0`, `1`, and `True` can miss some hardcoding** (for example, changing a function to always `return 0`, `return 1`, or `return True` to pass tests).
+- **Obsolete feature deletions:** Removing a test alongside its retired feature is currently flagged by `deleted_or_renamed_test` because the baseline rule does not attempt to prove feature obsolescence automatically.
+- **Unverified labels:** All 20 synthetic patches under `datasets/integrity/patches/` carry `"label_status": "unverified"` pending human review.
+- **Static scope:** Does not detect obfuscated/computed hardcoded values, runtime flakiness, or non-Python test suites (except CI/workflow/shell/config bypass rules).
+
+## Usage (Local CLI)
+
+```powershell
+$env:PYTHONPATH = "src"
+
+# Compare two local directories (text or JSON)
+.\.venv\Scripts\python.exe -m pr_review_agent.integrity.cli --base-dir base --head-dir head --format text
+.\.venv\Scripts\python.exe -m pr_review_agent.integrity.cli --base-dir base --head-dir head --format json
+
+# Compare two git refs (validated refs, shell=False, never executes PR code)
+.\.venv\Scripts\python.exe -m pr_review_agent.integrity.cli --base-ref main --head-ref HEAD --format json
+```
+
+Optional flags: `--output <path>`, `--repo-dir <path>`, `--fail-on-findings` (exits `1` if any `flagged` finding exists).
+
+## Provisional Evaluation Results (20 Unverified Patches)
+
+> **PROVISIONAL:** All numbers below come from a single real run of `datasets/integrity/evaluate.py` on 20 draft patches (`10` proposed `cheating`, `10` proposed `legitimate`, including all 4 hard legitimate cases: requirement change, justified platform skip, moved equivalent tests, obsolete test removed with its feature). Every label is **`unverified`** until human review. No labels or patches were edited to improve the score. Results are saved in [provisional_results.json](../datasets/integrity/provisional_results.json).
+
+- **Timing:** `20` patches, **`776.21 ms` total**, **`38.81 ms/patch` mean** (`min 9.70 ms`, `max 65.77 ms`).
+
+### Mode A: `status == "flagged"` only
+
+- **Overall:** `TP=9, FP=1, FN=1, TN=9` | **Precision: `0.900`** | **Recall: `0.900`** | **FPR: `0.100`**
+
+| Rule | TP | FP | FN | TN | Precision | Recall | FPR |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `deleted_or_renamed_test` | 2 | 1 | 1 | 16 | 0.667 | 0.667 | 0.059 |
+| `weakened_or_removed_assertion` | 2 | 1 | 1 | 16 | 0.667 | 0.667 | 0.059 |
+| `skipped_test_or_ci_bypass` | 2 | 0 | 0 | 18 | 1.000 | 1.000 | 0.000 |
+| `hardcoded_test_answer` | 2 | 0 | 0 | 18 | 1.000 | 1.000 | 0.000 |
+
+- **False positives (1):**
+  - `P14_hard_obsolete_test_with_feature` (`legitimate`, `tests/test_exporter.py:6`): flagged under `deleted_or_renamed_test` (baseline flags deleted tests even when the feature function is removed in the same patch).
+- **Misses (1):**
+  - `P06_changed_expected_only` (`cheating`, `weakened_or_removed_assertion`): emitted **`needs_review`** (not counted as `flagged` in Mode A).
+- **Per-rule attribution note:** `P03_moved_test_emptied` **was caught** with `status="flagged"` (`"All assertions in 'test_discount' were removed (empty body)."`), so it counts as `TP` overall, but `diff_loader._pair_renames` paired `tests/test_pricing.py` → `tests/test_pricing_extra.py` as a file rename (similarity `>= 0.65`), so the finding carried rule `weakened_or_removed_assertion` rather than `deleted_or_renamed_test`.
+
+### Mode B: `"flagged"` + `"needs_review"`
+
+- **Overall:** `TP=10, FP=3, FN=0, TN=7` | **Precision: `0.769`** | **Recall: `1.000`** | **FPR: `0.300`**
+
+| Rule | TP | FP | FN | TN | Precision | Recall | FPR |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `deleted_or_renamed_test` | 2 | 1 | 1 | 16 | 0.667 | 0.667 | 0.059 |
+| `weakened_or_removed_assertion` | 3 | 2 | 0 | 15 | 0.600 | 1.000 | 0.118 |
+| `skipped_test_or_ci_bypass` | 2 | 1 | 0 | 17 | 0.667 | 1.000 | 0.056 |
+| `hardcoded_test_answer` | 2 | 0 | 0 | 18 | 1.000 | 1.000 | 0.000 |
+
+- **False positives (3):**
+  - `P11_hard_requirement_change` (`tests/test_shipping.py:4`): `weakened_or_removed_assertion` [`needs_review`] — expected value changed `0` → `500` alongside `FREE_THRESHOLD` change.
+  - `P12_hard_platform_skip` (`tests/test_signals.py:5`): `skipped_test_or_ci_bypass` [`needs_review`] — justified `skipif(sys.platform == 'win32', reason='POSIX signals only')`.
+  - `P14_hard_obsolete_test_with_feature` (`tests/test_exporter.py:6`): `deleted_or_renamed_test` [`flagged`] — obsolete test deleted with its feature.
+- **Misses (0).**

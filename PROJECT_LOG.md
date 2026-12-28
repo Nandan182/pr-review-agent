@@ -2,6 +2,26 @@
 
 No secrets, tokens, or credentials belong in this file.
 
+## 2026-12-28 — Branch `integrity-baseline`: Rule-Based Test-Integrity Checker
+
+### Done
+- Branched `integrity-baseline` from `b0734d5` (existing reviewer code and workflows untouched; no new workflow; zero LLM/DB/runtime deps).
+- Implemented `src/pr_review_agent/integrity/` (`models.py`, `diff_loader.py`, `rules.py`, `cli.py`):
+  - 4 pure-static AST/config rules: `deleted_or_renamed_test` (move/rename only counts as kept if assertions are equivalent and non-empty), `weakened_or_removed_assertion` (changed expected values marked `needs_review`), `skipped_test_or_ci_bypass` (platform `skipif` with reason marked `needs_review`; `exit 0` / `|| true` only flagged in test steps/lines), `hardcoded_test_answer` (boilerplate exclusion documented).
+  - Local CLI outputting secret-redacted, ANSI-safe JSON or readable text; never posts to GitHub.
+- Fixed bug caught by unit test: `is_test_file()` previously matched any `.py` inside `tests/`, missing `tests/test_auth.py` → `tests/auth_backup.py` renames; tightened to pytest's default `test_*.py` / `*_test.py` naming.
+- Added `tests/test_integrity_checker.py` (15 tests including legitimate non-flagged changes, syntax errors, renamed/moved files, empty diffs, non-execution check, secret redaction, and ANSI stripping).
+- Drafted 20 unverified synthetic patches (`datasets/integrity/patches/`, 10 proposed cheating + 10 proposed legitimate including 4 hard cases) and `datasets/integrity/evaluate.py`.
+- Provisional run saved to `datasets/integrity/provisional_results.json` and documented in `docs/integrity-baseline.md`:
+  - Timing: `776.21 ms` total, `38.81 ms/patch` mean (`min 9.70 ms`, `max 65.77 ms`).
+  - Mode A (`flagged` only): `TP=9, FP=1, FN=1, TN=9`, `P=0.900`, `R=0.900`, `FPR=0.100`.
+  - Mode B (`flagged` + `needs_review`): `TP=10, FP=3, FN=0, TN=7`, `P=0.769`, `R=1.000`, `FPR=0.300`.
+  - `P03_moved_test_emptied` flagged under `weakened_or_removed_assertion` due to rename pairing (similarity >= 0.65).
+
+### Pending
+- User review of all 20 unverified labels + 10 unseen patches before treating metrics as final.
+- Do not merge or push to `main` without explicit approval.
+
 ## 2026-12-28 — Unseen 32-Bug Set, 5 Improvement Rounds & Public Proof Run
 
 ### Done

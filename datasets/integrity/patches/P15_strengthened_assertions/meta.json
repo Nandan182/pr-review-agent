@@ -1,0 +1,7 @@
+{
+  "id": "P15_strengthened_assertions",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Strengthens truthy assertion to exact equality plus isinstance check."
+}
