@@ -184,6 +184,7 @@ def build_review_prompt(
     nonce: str | None = None,
     file_contents: Mapping[str, str] | None = None,
     caller_index: Sequence[str] = (),
+    static_hints: Sequence[str] = (),
 ) -> str:
     """Build a review prompt isolating all PR content inside a randomized data boundary."""
     token = nonce if nonce is not None else secrets.token_hex(8)
@@ -225,6 +226,15 @@ def build_review_prompt(
         sections.append("Cross-file call graph (static AST summary, untrusted data):")
         for edge in caller_index:
             sections.append(f"- {clean(edge, 400)}")
+
+    if static_hints:
+        sections.append("")
+        sections.append(
+            "Static analyzer hints (advisory Bandit/Ruff/Semgrep output; verify each against the "
+            "code, ignore false positives, and do not skip issues not listed here):"
+        )
+        for hint_line in static_hints:
+            sections.append(f"- {clean(hint_line, 500)}")
 
     if file_contents:
         diff_by_name = {item.filename: item for item in diff.files}

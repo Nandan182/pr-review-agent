@@ -13,6 +13,7 @@ from pr_review_agent.context import build_caller_index, collect_full_file_contex
 from pr_review_agent.diff_parser import SkippedFile, filter_and_cap_files
 from pr_review_agent.github_client import GitHubClient
 from pr_review_agent.llm_client import GeminiClient, ReviewFinding
+from pr_review_agent.static_hints import collect_static_hints
 from pr_review_agent.prompts import (
     SPECIALIZED_PASSES,
     build_pass_system_instruction,
@@ -350,12 +351,23 @@ def review_pull_request(
         gh,
     )
     caller_index = build_caller_index(file_contents)
+    static_hint_lines: tuple[str, ...] = ()
+    if config.enable_static_hints:
+        hints = collect_static_hints(
+            file_contents,
+            allowed_files=included_files,
+            extra_secrets=extra_secrets,
+        )
+        static_hint_lines = tuple(
+            f"[{h.tool}:{h.rule_id}] {h.file}:L{h.line} {h.message}" for h in hints
+        )
     prompt = build_review_prompt(
         metadata,
         filtered,
         extra_secrets=extra_secrets,
         file_contents=file_contents,
         caller_index=caller_index,
+        static_hints=static_hint_lines,
     )
     raw_findings, model_used, fallback_used, last_resort_used, thinking_level = _run_llm_passes(
         llm,

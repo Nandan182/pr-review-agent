@@ -298,6 +298,7 @@ def _build_config(
     no_fallback: bool,
     thinking_level: str | None,
     review_mode: str | None = None,
+    enable_static_hints: bool = False,
 ) -> Config:
     env = dict(os.environ)
     env["GEMINI_API_KEY"] = api_key
@@ -315,6 +316,8 @@ def _build_config(
         env["GEMINI_THINKING_LEVEL"] = thinking_level
     if review_mode is not None:
         env["GEMINI_REVIEW_MODE"] = review_mode
+    if enable_static_hints:
+        env["ENABLE_STATIC_HINTS"] = "1"
     return Config.from_env(env)
 
 
@@ -329,6 +332,7 @@ def main() -> int:
     parser.add_argument("--no-fallback", action="store_true")
     parser.add_argument("--thinking-level", default=None)
     parser.add_argument("--review-mode", default=None, choices=["single", "multi"])
+    parser.add_argument("--static-hints", action="store_true")
     parser.add_argument("--max-attempts", type=int, default=4)
     parser.add_argument("--only", action="append", default=[])
     args = parser.parse_args()
@@ -346,6 +350,7 @@ def main() -> int:
         no_fallback=args.no_fallback,
         thinking_level=args.thinking_level,
         review_mode=args.review_mode,
+        enable_static_hints=args.static_hints,
     )
     extra_secrets = (api_key,)
 
@@ -369,6 +374,7 @@ def main() -> int:
         "last_resort_model": config.gemini_last_resort_model,
         "thinking_level": config.gemini_thinking_level,
         "review_mode": config.review_mode,
+        "static_hints_enabled": config.enable_static_hints,
         "prs": {},
         "totals": {
             "bugs": 0,
