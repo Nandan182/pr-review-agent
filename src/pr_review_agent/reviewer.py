@@ -16,8 +16,10 @@ from pr_review_agent.llm_client import GeminiClient, ReviewFinding
 from pr_review_agent.static_hints import collect_static_hints
 from pr_review_agent.prompts import (
     SPECIALIZED_PASSES,
+    VERIFICATION_SYSTEM_INSTRUCTION,
     build_pass_system_instruction,
     build_review_prompt,
+    build_verification_prompt,
     contains_secret,
     redact_secrets,
     strip_html_and_images,
@@ -374,6 +376,35 @@ def review_pull_request(
         prompt,
         review_mode=config.review_mode,
     )
+
+    if config.enable_verification_pass and raw_findings:
+        candidate_dicts = [
+            {
+                "file": f.file,
+                "line": f.line,
+                "severity": f.severity,
+                "issue": f.issue,
+                "fix": f.fix,
+            }
+            for f in raw_findings
+        ]
+        verify_prompt = build_verification_prompt(
+            prompt,
+            candidate_dicts,
+            extra_secrets=extra_secrets,
+        )
+        try:
+            verify_res = llm.review(
+                verify_prompt,
+                system_instruction=VERIFICATION_SYSTEM_INSTRUCTION,
+            )
+            raw_findings = verify_res.findings
+            model_used = verify_res.model_used
+            fallback_used = fallback_used or verify_res.fallback_used
+            last_resort_used = last_resort_used or verify_res.last_resort_used
+            thinking_level = verify_res.thinking_level
+        except TypeError:
+            pass
 
     valid_lines_by_file = {item.filename: item.new_lines for item in filtered.files}
     scoped_findings = tuple(

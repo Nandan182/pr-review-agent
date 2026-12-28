@@ -80,6 +80,7 @@ class Config:
     total_timeout_seconds: int = DEFAULT_TOTAL_TIMEOUT_SECONDS
     review_mode: str = DEFAULT_REVIEW_MODE
     enable_static_hints: bool = False
+    enable_verification_pass: bool = False
 
     def __post_init__(self) -> None:
         _validate_model_name("GEMINI_MODEL", self.gemini_model)
@@ -139,6 +140,9 @@ class Config:
         raw_static = source.get("ENABLE_STATIC_HINTS", "").strip().lower()
         enable_static_hints = raw_static in ("1", "true", "yes")
 
+        raw_verify = source.get("ENABLE_VERIFICATION_PASS", "").strip().lower()
+        enable_verification_pass = raw_verify in ("1", "true", "yes")
+
         return cls(
             gemini_model=gemini_model,
             gemini_fallback_model=gemini_fallback_model,
@@ -175,4 +179,5 @@ class Config:
             ),
             review_mode=review_mode,
             enable_static_hints=enable_static_hints,
+            enable_verification_pass=enable_verification_pass,
         )
