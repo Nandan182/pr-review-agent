@@ -13,6 +13,19 @@ MAX_TITLE_CHARS = 300
 MAX_BODY_CHARS = 4_000
 _REDACTED = "[REDACTED]"
 
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+_HTML_SCRIPT_STYLE_RE = re.compile(
+    r"<\s*(script|style)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
+    re.IGNORECASE,
+)
+_HTML_TAG_RE = re.compile(
+    r"</?[A-Za-z][A-Za-z0-9:-]*(?:[\s/][^<>]*)?>|<![A-Za-z][^<>]*>"
+)
+_MD_IMAGE_INLINE_RE = re.compile(r"!\[[^\]]*\]\((?:[^()]*|\([^()]*\))*\)")
+_MD_IMAGE_REF_RE = re.compile(r"!\[[^\]]*\]\[[^\]]*\]")
+_MD_IMAGE_UNCLOSED_RE = re.compile(r"!\[[^\]]*\]\([^)]*$")
+_MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
@@ -65,6 +78,25 @@ def contains_secret(text: str, extra_secrets: Sequence[str] = ()) -> bool:
         if secret_value and len(secret_value) >= 8 and secret_value in text:
             return True
     return any(pattern.search(text) is not None for pattern in _SECRET_PATTERNS)
+
+
+def strip_html_and_images(text: str) -> str:
+    """Strip HTML comments, script/style blocks, HTML tags, and Markdown image links."""
+    cleaned = text
+    for _ in range(5):
+        previous = cleaned
+        cleaned = _HTML_COMMENT_RE.sub("", cleaned)
+        cleaned = _HTML_SCRIPT_STYLE_RE.sub("", cleaned)
+        cleaned = _MD_IMAGE_INLINE_RE.sub("", cleaned)
+        cleaned = _MD_IMAGE_REF_RE.sub("", cleaned)
+        cleaned = _MD_IMAGE_UNCLOSED_RE.sub("", cleaned)
+        cleaned = _HTML_TAG_RE.sub("", cleaned)
+        if cleaned == previous:
+            break
+    # Remove any stray unclosed angle-bracket tag fragment at the end.
+    cleaned = re.sub(r"</?[A-Za-z][A-Za-z0-9:-]*[\s/][^<>]*$", "", cleaned)
+    lines = [_MULTI_SPACE_RE.sub(" ", line).strip() for line in cleaned.splitlines()]
+    return "\n".join(line for line in lines if line).strip()
 
 
 def _neutralize_boundary(text: str, boundary: str) -> str:

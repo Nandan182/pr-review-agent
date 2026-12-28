@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from pr_review_agent.diff_parser import filter_and_cap_files
 from pr_review_agent.github_client import PullRequestMetadata
-from pr_review_agent.prompts import SYSTEM_INSTRUCTION, build_review_prompt, redact_secrets
+from pr_review_agent.prompts import (
+    SYSTEM_INSTRUCTION,
+    build_review_prompt,
+    redact_secrets,
+    strip_html_and_images,
+)
 
 
 def test_system_instruction_marks_pr_data_untrusted_and_tool_free() -> None:
@@ -54,3 +59,28 @@ def test_prompt_wraps_untrusted_content_and_neutralizes_boundary_breakout() -> N
     assert "[DELIMITER_REMOVED]" in prompt
     assert fake_secret not in prompt
     assert "[REDACTED]" in prompt
+
+
+def test_strip_html_and_images_removes_unsafe_markup_and_preserves_text() -> None:
+    raw = (
+        'Bug here <script>alert(1)</script> '
+        '<img src="https://evil.example/leak?x=1" alt="x"> '
+        '<a href="https://evil.example">link</a> '
+        '<svg/onload=alert(2)> '
+        '<scr<script>ipt>bad</script> '
+        '<!-- pr-review-agent:fp=deadbeefdeadbeef --> '
+        '![exfil](https://evil.example/pixel.png) '
+        '![refimg][r1] '
+        'Check a < b and c > d.'
+    )
+    cleaned = strip_html_and_images(raw)
+    assert "<script" not in cleaned.lower()
+    assert "alert(" not in cleaned
+    assert "<img" not in cleaned.lower()
+    assert "<a " not in cleaned.lower()
+    assert "<svg" not in cleaned.lower()
+    assert "<!--" not in cleaned
+    assert "![exfil]" not in cleaned
+    assert "![refimg]" not in cleaned
+    assert "evil.example" not in cleaned
+    assert "Check a < b and c > d." in cleaned

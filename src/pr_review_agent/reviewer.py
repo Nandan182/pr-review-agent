@@ -12,7 +12,12 @@ from pr_review_agent.config import Config
 from pr_review_agent.diff_parser import SkippedFile, filter_and_cap_files
 from pr_review_agent.github_client import GitHubClient
 from pr_review_agent.llm_client import GeminiClient, ReviewFinding
-from pr_review_agent.prompts import build_review_prompt, contains_secret, redact_secrets
+from pr_review_agent.prompts import (
+    build_review_prompt,
+    contains_secret,
+    redact_secrets,
+    strip_html_and_images,
+)
 
 _MARKER_PREFIX = "<!-- pr-review-agent:fp="
 _MARKER_RE = re.compile(r"<!--\s*pr-review-agent:fp=([0-9a-f]{16,64})\s*-->")
@@ -161,9 +166,19 @@ def filter_and_prepare_comments(
         if contains_secret(finding.file, extra_secrets=extra_secrets):
             dropped_secrets += 1
             continue
+        if "<" in finding.file or ">" in finding.file or "![" in finding.file:
+            dropped_out_of_diff += 1
+            continue
 
-        redacted_issue = redact_secrets(finding.issue, extra_secrets=extra_secrets)
-        redacted_fix = redact_secrets(finding.fix, extra_secrets=extra_secrets)
+        redacted_issue = strip_html_and_images(
+            redact_secrets(finding.issue, extra_secrets=extra_secrets)
+        )
+        redacted_fix = strip_html_and_images(
+            redact_secrets(finding.fix, extra_secrets=extra_secrets)
+        )
+        if not redacted_issue or not redacted_fix:
+            dropped_out_of_diff += 1
+            continue
         if contains_secret(redacted_issue, extra_secrets=extra_secrets) or contains_secret(
             redacted_fix, extra_secrets=extra_secrets
         ):

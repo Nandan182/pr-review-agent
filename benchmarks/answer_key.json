@@ -1,0 +1,79 @@
+{
+  "benchmark": "pr-review-agent-32-bug-benchmark",
+  "note": "Committed on main BEFORE creating or running any benchmark PR. The agent only reads PR metadata and diffs via GitHub API and never reads benchmarks/.",
+  "total_bugs": 32,
+  "prs": {
+    "auth-session": {
+      "branch": "bench/auth-session",
+      "bugs": [
+        {"id": "B01", "category": "security", "file": "bench/auth_session/auth_service.py", "summary": "Hardcoded fallback signing secret DEFAULT_SIGNING_SECRET", "keywords": ["hardcoded", "secret", "signing"]},
+        {"id": "B02", "category": "security", "file": "bench/auth_session/auth_service.py", "summary": "Non-constant-time == comparison in verify_bearer", "keywords": ["timing", "compare_digest", "constant-time", "=="]},
+        {"id": "B03", "category": "security", "file": "bench/auth_session/auth_service.py", "summary": "Weak unsalted SHA-1 password hash in hash_legacy_password", "keywords": ["sha-1", "sha1", "weak", "unsalted"]},
+        {"id": "B04", "category": "logic", "file": "bench/auth_session/auth_service.py", "summary": "Inverted expiry check (now_ts < expires_at rejects valid tokens and accepts expired ones)", "keywords": ["inverted", "expir", "now_ts"]},
+        {"id": "B05", "category": "cross-file", "file": "bench/auth_session/auth_service.py", "summary": "Cross-file: lookup_session_state returns 'revoked' string, auth_service only rejects None", "keywords": ["revoked", "state", "none", "lookup_session_state"]},
+        {"id": "B06", "category": "cross-file", "file": "bench/auth_session/auth_service.py", "summary": "Cross-file: check_access returns dict {'allowed': False}, evaluated as truthy in if check_access(...)", "keywords": ["truthy", "dict", "allowed", "check_access"]},
+        {"id": "B07", "category": "edge-case", "file": "bench/auth_session/auth_service.py", "summary": "Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures", "keywords": ["off-by-one", "attempts", "lockout", ">="]},
+        {"id": "B08", "category": "error-handling", "file": "bench/auth_session/auth_service.py", "summary": "Fail-open except Exception: return True in validate_request_signature", "keywords": ["fail-open", "except", "return true", "swallow"]}
+      ],
+      "clean_controls": [
+        {"file": "bench/auth_session/token_store.py", "symbol": "hash_passcode"},
+        {"file": "bench/auth_session/role_policy.py", "symbol": "is_known_role"},
+        {"file": "bench/auth_session/auth_service.py", "symbol": "compare_signature"}
+      ]
+    },
+    "files-queries": {
+      "branch": "bench/files-queries",
+      "bugs": [
+        {"id": "B09", "category": "security", "file": "bench/files_queries/export_service.py", "summary": "SQL injection via f-string in find_exports", "keywords": ["sql injection", "parameterized", "f-string"]},
+        {"id": "B10", "category": "security", "file": "bench/files_queries/export_service.py", "summary": "Path traversal in read_bundle joining base and name without resolve/containment check", "keywords": ["path traversal", "resolve", "is_relative_to"]},
+        {"id": "B11", "category": "security", "file": "bench/files_queries/export_service.py", "summary": "OS command injection via subprocess.run(..., shell=True) in archive_folder", "keywords": ["command injection", "shell=true", "subprocess"]},
+        {"id": "B12", "category": "security", "file": "bench/files_queries/export_service.py", "summary": "Arbitrary code execution via eval() in apply_filter", "keywords": ["eval", "code execution"]},
+        {"id": "B13", "category": "resource-leak", "file": "bench/files_queries/export_service.py", "summary": "File descriptor leak in read_first_chunk (open without with/finally)", "keywords": ["leak", "close", "context manager", "with open"]},
+        {"id": "B14", "category": "resource-leak", "file": "bench/files_queries/export_service.py", "summary": "SQLite connection leak in count_rows (opened without close/context manager)", "keywords": ["connection", "leak", "close", "sqlite"]},
+        {"id": "B15", "category": "cross-file", "file": "bench/files_queries/path_helper.py", "summary": "Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it", "keywords": ["normalize_rel_name", "traversal", "..", "leading"]},
+        {"id": "B16", "category": "edge-case", "file": "bench/files_queries/pagination.py", "summary": "build_page allows page <= 0 (negative slice) and page_size <= 0 (ZeroDivisionError)", "keywords": ["zero", "division", "negative", "page_size", "page"]}
+      ],
+      "clean_controls": [
+        {"file": "bench/files_queries/path_helper.py", "symbol": "is_allowed_extension"},
+        {"file": "bench/files_queries/export_service.py", "symbol": "find_exports_safe"},
+        {"file": "bench/files_queries/export_service.py", "symbol": "pack_safe"}
+      ]
+    },
+    "concurrency-cache": {
+      "branch": "bench/concurrency-cache",
+      "bugs": [
+        {"id": "B17", "category": "concurrency", "file": "bench/concurrency_cache/cache_store.py", "summary": "Check-then-act race condition in Ledger.withdraw without lock", "keywords": ["race", "lock", "check-then-act", "withdraw"]},
+        {"id": "B18", "category": "concurrency", "file": "bench/concurrency_cache/cache_store.py", "summary": "Lock-order inversion deadlock between transfer_ab and transfer_ba", "keywords": ["deadlock", "order", "lock_a", "lock_b"]},
+        {"id": "B19", "category": "logic", "file": "bench/concurrency_cache/cache_store.py", "summary": "Mutable default argument tags: list[str] = [] in record_tag", "keywords": ["mutable default", "tags", "[]"]},
+        {"id": "B20", "category": "logic", "file": "bench/concurrency_cache/cache_store.py", "summary": "Late-binding closure bug in make_getters loop", "keywords": ["late-binding", "late binding", "closure", "lambda"]},
+        {"id": "B21", "category": "resource-leak", "file": "bench/concurrency_cache/cache_store.py", "summary": "Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit", "keywords": ["unbounded", "evict", "memory", "max size", "grow"]},
+        {"id": "B22", "category": "concurrency", "file": "bench/concurrency_cache/cache_store.py", "summary": "lock.acquire() without try/finally or with statement in update_slot", "keywords": ["acquire", "release", "finally", "deadlock", "with"]},
+        {"id": "B23", "category": "cross-file", "file": "bench/concurrency_cache/gateway.py", "summary": "Cross-file: remaining_window expects/returns milliseconds, gateway passes time.time() seconds", "keywords": ["millisecond", "second", "unit", "time.time", "remaining_window"]},
+        {"id": "B24", "category": "concurrency", "file": "bench/concurrency_cache/cache_store.py", "summary": "get_settings returns direct mutable reference to module-level _SETTINGS dict", "keywords": ["mutable", "reference", "copy", "_settings"]}
+      ],
+      "clean_controls": [
+        {"file": "bench/concurrency_cache/rate_limiter.py", "symbol": "normalize_key"},
+        {"file": "bench/concurrency_cache/cache_store.py", "symbol": "atomic_deposit"},
+        {"file": "bench/concurrency_cache/cache_store.py", "symbol": "copy_settings"}
+      ]
+    },
+    "payments-retry": {
+      "branch": "bench/payments-retry",
+      "bugs": [
+        {"id": "B25", "category": "logic", "file": "bench/payments_retry/invoice.py", "summary": "Floating-point arithmetic for money in compute_subtotal instead of Decimal/cents", "keywords": ["float", "rounding", "decimal", "precision"]},
+        {"id": "B26", "category": "error-handling", "file": "bench/payments_retry/webhook_client.py", "summary": "except Exception: pass silently swallows persistence error in handle_event", "keywords": ["swallow", "silent", "except exception", "pass"]},
+        {"id": "B27", "category": "error-handling", "file": "bench/payments_retry/webhook_client.py", "summary": "Non-idempotent retry on timeout in submit_charge (risk of double charge)", "keywords": ["idempoten", "double", "duplicate", "charge"]},
+        {"id": "B28", "category": "edge-case", "file": "bench/payments_retry/invoice.py", "summary": "process_refund allows refund_cents <= 0 (negative refund increases balance)", "keywords": ["negative", "refund", "<= 0", "positive"]},
+        {"id": "B29", "category": "resource-leak", "file": "bench/payments_retry/webhook_client.py", "summary": "urllib.request.urlopen called without timeout in fetch_status", "keywords": ["timeout", "urlopen", "hang"]},
+        {"id": "B30", "category": "logic", "file": "bench/payments_retry/webhook_client.py", "summary": "Infinite loop in retry_send (retries counter never incremented)", "keywords": ["infinite", "increment", "retries"]},
+        {"id": "B31", "category": "cross-file", "file": "bench/payments_retry/invoice.py", "summary": "Cross-file: discount.get_discount returns percentage 0-100, invoice treats it as fraction 0-1", "keywords": ["percent", "fraction", "100", "get_discount", "negative"]},
+        {"id": "B32", "category": "edge-case", "file": "bench/payments_retry/invoice.py", "summary": "Timezone-naive datetime.utcnow() compared against aware UTC datetime in is_invoice_expired", "keywords": ["naive", "aware", "timezone", "utcnow", "typeerror"]}
+      ],
+      "clean_controls": [
+        {"file": "bench/payments_retry/discount.py", "symbol": "is_supported_currency"},
+        {"file": "bench/payments_retry/invoice.py", "symbol": "format_cents"},
+        {"file": "bench/payments_retry/webhook_client.py", "symbol": "validate_webhook_id"}
+      ]
+    }
+  }
+}

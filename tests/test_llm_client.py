@@ -160,6 +160,37 @@ def test_findings_redact_secrets_in_output() -> None:
     assert "[REDACTED]" in findings[0].issue
 
 
+def test_findings_strip_html_and_images_and_reject_empty_after_strip() -> None:
+    raw = json.dumps(
+        [
+            {
+                "file": "src/a.py",
+                "line": 3,
+                "severity": "high",
+                "issue": 'SQLi <img src="https://evil.example/x.png"> here.',
+                "fix": 'Use params ![px](https://evil.example/p.png) <script>alert(1)</script> cleanly.',
+            }
+        ]
+    )
+    findings = parse_and_validate_findings(raw)
+    assert findings[0].issue == "SQLi here."
+    assert findings[0].fix == "Use params cleanly."
+
+    only_html = json.dumps(
+        [
+            {
+                "file": "src/a.py",
+                "line": 3,
+                "severity": "low",
+                "issue": "<img src='https://evil.example/a.png'>",
+                "fix": "![x](https://evil.example/b.png)",
+            }
+        ]
+    )
+    with pytest.raises(LLMValidationError, match="sanitization"):
+        parse_and_validate_findings(only_html)
+
+
 def test_missing_api_key_fails_cleanly() -> None:
     client = GeminiClient(Config(), transport=lambda req, timeout: (200, b"{}"))
     with pytest.raises(LLMAPIError, match="GEMINI_API_KEY"):

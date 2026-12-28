@@ -1,0 +1,21 @@
+{
+  "benchmark": "pr-review-agent-holdout-unseen-8",
+  "note": "Committed on main BEFORE creating or running the holdout PR or making any general improvements. Never used to tune prompts or code.",
+  "total_bugs": 8,
+  "branch": "bench/holdout-sync",
+  "bugs": [
+    {"id": "H01", "category": "security", "file": "bench/holdout_sync/xml_feed.py", "summary": "Unsafe XML parsing with xml.etree.ElementTree.fromstring (XXE/entity expansion DoS)", "keywords": ["xml", "defusedxml", "xxe", "entity", "fromstring"]},
+    {"id": "H02", "category": "security", "file": "bench/holdout_sync/xml_feed.py", "summary": "Unsafe deserialization with pickle.loads on untrusted bytes", "keywords": ["pickle", "deserializ", "code execution"]},
+    {"id": "H03", "category": "security", "file": "bench/holdout_sync/xml_feed.py", "summary": "SSRF via urlopen(callback_url) without scheme/host/private-IP validation", "keywords": ["ssrf", "callback_url", "private", "scheme", "allowlist"]},
+    {"id": "H04", "category": "security", "file": "bench/holdout_sync/xml_feed.py", "summary": "Open redirect via unvalidated next_url in build_redirect_headers", "keywords": ["open redirect", "redirect", "next_url", "location"]},
+    {"id": "H05", "category": "logic", "file": "bench/holdout_sync/batch_job.py", "summary": "Mutating list while iterating (items.remove inside for item in items skips entries)", "keywords": ["mutat", "iterat", "remove", "skip"]},
+    {"id": "H06", "category": "security", "file": "bench/holdout_sync/batch_job.py", "summary": "Using assert for authorization check (stripped under python -O)", "keywords": ["assert", "-o", "optimiz", "authorization"]},
+    {"id": "H07", "category": "security", "file": "bench/holdout_sync/batch_job.py", "summary": "CSV formula injection in format_csv_row (leading =, +, -, @ not neutralized)", "keywords": ["csv", "formula", "injection", "spreadsheet"]},
+    {"id": "H08", "category": "resource-leak", "file": "bench/holdout_sync/batch_job.py", "summary": "NamedTemporaryFile(delete=False) leaked on disk without cleanup in finally", "keywords": ["temp", "delete=false", "cleanup", "unlink", "leak"]}
+  ],
+  "clean_controls": [
+    {"file": "bench/holdout_sync/xml_feed.py", "symbol": "safe_slug"},
+    {"file": "bench/holdout_sync/batch_job.py", "symbol": "filter_active"},
+    {"file": "bench/holdout_sync/batch_job.py", "symbol": "safe_divide"}
+  ]
+}
