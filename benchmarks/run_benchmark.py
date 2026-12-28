@@ -22,6 +22,24 @@ from pr_review_agent.llm_client import GeminiClient, LLMAPIError, LLMValidationE
 from pr_review_agent.prompts import contains_secret
 from pr_review_agent.reviewer import review_pull_request
 
+
+class _CountingGeminiClient(GeminiClient):
+    """GeminiClient wrapper that counts individual model API attempts."""
+
+    def __init__(self, config: Config) -> None:
+        super().__init__(config)
+        self.api_calls = 0
+
+    def _call_model(
+        self,
+        model: str,
+        prompt: str,
+        *,
+        timeout_seconds: int | None = None,
+    ) -> tuple[int, bytes]:
+        self.api_calls += 1
+        return super()._call_model(model, prompt, timeout_seconds=timeout_seconds)
+
 _PR_META: dict[str, tuple[int, str, str]] = {
     "auth-session": (
         3,
@@ -92,6 +110,20 @@ def _load_dotenv_key() -> str:
 _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 
 
+def _git_head_sha() -> str:
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return "unknown"
+    try:
+        return subprocess.check_output(
+            [git_bin, "rev-parse", "--short", "HEAD"],
+            text=True,
+            encoding="utf-8",
+        ).strip()
+    except subprocess.SubprocessError:
+        return "unknown"
+
+
 def _git_files_for_branch(base_ref: str, branch: str) -> list[dict[str, Any]]:
     if not _REF_RE.fullmatch(base_ref) or ".." in base_ref:
         raise ValueError("Invalid base_ref")
@@ -120,16 +152,48 @@ def _git_files_for_branch(base_ref: str, branch: str) -> list[dict[str, Any]]:
     return entries
 
 
+def _git_file_contents_for_branch(branch: str, paths: list[str]) -> dict[str, str]:
+    if not _REF_RE.fullmatch(branch) or ".." in branch:
+        raise ValueError("Invalid branch")
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return {}
+    contents: dict[str, str] = {}
+    for rel_path in paths:
+        if ".." in rel_path.split("/") or rel_path.startswith("/") or "\\" in rel_path:
+            continue
+        try:
+            text = subprocess.check_output(
+                [git_bin, "show", f"{branch}:{rel_path}"],
+                text=True,
+                encoding="utf-8",
+                stderr=subprocess.DEVNULL,
+            )
+            contents[rel_path] = text
+        except subprocess.SubprocessError:
+            continue
+    return contents
+
+
 class _LocalBranchGitHubShim:
-    def __init__(self, metadata: PullRequestMetadata, files: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        metadata: PullRequestMetadata,
+        files: list[dict[str, Any]],
+        file_contents: dict[str, str] | None = None,
+    ) -> None:
         self._metadata = metadata
         self._files = files
+        self._file_contents = file_contents or {}
 
     def fetch_pull_request(self, repo: str, pr_number: int) -> PullRequestMetadata:
         return self._metadata
 
     def fetch_pull_request_files(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
         return self._files
+
+    def fetch_file_content(self, repo: str, path: str, *, ref: str) -> str | None:
+        return self._file_contents.get(path)
 
 
 def _score_pr(
@@ -164,22 +228,28 @@ def _call_with_backoff(
     pr_key: str,
     meta: PullRequestMetadata,
     files: list[dict[str, Any]],
+    file_contents: dict[str, str],
     config: Config,
     max_attempts: int,
-) -> Any:
+) -> tuple[Any, int]:
     delays = (15, 30, 60, 90)
+    total_calls = 0
     last_exc: Exception | None = None
     for attempt in range(1, max_attempts + 1):
+        counting_llm = _CountingGeminiClient(config)
         try:
-            return review_pull_request(
+            out = review_pull_request(
                 meta.repo,
                 meta.number,
                 config,
-                github_client=_LocalBranchGitHubShim(meta, files),  # type: ignore[arg-type]
-                llm_client=GeminiClient(config),
+                github_client=_LocalBranchGitHubShim(meta, files, file_contents),  # type: ignore[arg-type]
+                llm_client=counting_llm,
                 post_comments=False,
             )
+            total_calls += counting_llm.api_calls
+            return out, total_calls
         except (LLMAPIError, LLMValidationError) as exc:
+            total_calls += counting_llm.api_calls
             last_exc = exc
             print(f"[{pr_key}] attempt {attempt}/{max_attempts} failed: {exc}", file=sys.stderr, flush=True)
             if attempt < max_attempts:
@@ -189,11 +259,52 @@ def _call_with_backoff(
     raise RuntimeError(f"All {max_attempts} attempts failed for {pr_key}: {last_exc}")
 
 
+def _resolve_pr_meta(pr_key: str, spec: dict[str, Any]) -> tuple[int, str, str]:
+    if pr_key in _PR_META:
+        return _PR_META[pr_key]
+    return (
+        int(spec.get("pr_number", 0)),
+        str(spec.get("title", f"feat: {pr_key}")),
+        str(spec.get("body", "")),
+    )
+
+
+def _build_config(
+    *,
+    api_key: str,
+    model: str | None,
+    fallback_model: str | None,
+    last_resort_model: str | None,
+    no_fallback: bool,
+    thinking_level: str | None,
+) -> Config:
+    env = dict(os.environ)
+    env["GEMINI_API_KEY"] = api_key
+    if model is not None:
+        env["GEMINI_MODEL"] = model
+    if no_fallback:
+        env["GEMINI_FALLBACK_MODEL"] = ""
+        env["GEMINI_LAST_RESORT_MODEL"] = ""
+    else:
+        if fallback_model is not None:
+            env["GEMINI_FALLBACK_MODEL"] = fallback_model
+        if last_resort_model is not None:
+            env["GEMINI_LAST_RESORT_MODEL"] = last_resort_model
+    if thinking_level is not None:
+        env["GEMINI_THINKING_LEVEL"] = thinking_level
+    return Config.from_env(env)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--key-file", required=True)
     parser.add_argument("--out-prefix", required=True)
-    parser.add_argument("--base-ref", default="9031080")
+    parser.add_argument("--base-ref", default="")
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--fallback-model", default=None)
+    parser.add_argument("--last-resort-model", default=None)
+    parser.add_argument("--no-fallback", action="store_true")
+    parser.add_argument("--thinking-level", default=None)
     parser.add_argument("--max-attempts", type=int, default=4)
     parser.add_argument("--only", action="append", default=[])
     args = parser.parse_args()
@@ -203,12 +314,18 @@ def main() -> int:
         print("Missing GEMINI_API_KEY", file=sys.stderr)
         return 2
 
-    env = dict(os.environ)
-    env["GEMINI_API_KEY"] = api_key
-    config = Config.from_env(env)
+    config = _build_config(
+        api_key=api_key,
+        model=args.model,
+        fallback_model=args.fallback_model,
+        last_resort_model=args.last_resort_model,
+        no_fallback=args.no_fallback,
+        thinking_level=args.thinking_level,
+    )
     extra_secrets = (api_key,)
 
     key_data = json.loads(Path(args.key_file).read_text(encoding="utf-8"))
+    base_ref = args.base_ref or str(key_data.get("base_ref") or "9031080")
     if "prs" in key_data:
         pr_map: dict[str, dict[str, Any]] = key_data["prs"]
     else:
@@ -217,38 +334,55 @@ def main() -> int:
     if args.only:
         pr_map = {k: v for k, v in pr_map.items() if k in args.only}
 
+    commit_sha = _git_head_sha()
     report: dict[str, Any] = {
         "key_file": args.key_file,
-        "base_ref": args.base_ref,
+        "base_ref": base_ref,
+        "commit_sha": commit_sha,
         "default_model": config.gemini_model,
         "fallback_model": config.gemini_fallback_model,
+        "last_resort_model": config.gemini_last_resort_model,
         "thinking_level": config.gemini_thinking_level,
         "prs": {},
-        "totals": {"bugs": 0, "hits": 0, "misses": 0, "unmatched": 0, "secret_leaks": 0, "html_or_img_leaks": 0},
+        "totals": {
+            "bugs": 0,
+            "hits": 0,
+            "misses": 0,
+            "unmatched": 0,
+            "api_calls": 0,
+            "elapsed_s": 0.0,
+            "secret_leaks": 0,
+            "html_or_img_leaks": 0,
+        },
     }
 
     lines_log: list[str] = [
         f"# Benchmark Run: {args.out_prefix}",
         f"# Key file: {args.key_file}",
-        f"# Base ref: {args.base_ref}",
+        f"# Base ref: {base_ref}",
+        f"# Agent commit: {commit_sha}",
+        f"# Model: {config.gemini_model} (fallback={config.gemini_fallback_model!r}, last_resort={config.gemini_last_resort_model!r}, thinking={config.gemini_thinking_level})",
         "",
     ]
 
     for pr_key, spec in pr_map.items():
-        pr_num, title, body = _PR_META[pr_key]
+        pr_num, title, body = _resolve_pr_meta(pr_key, spec)
         branch = spec["branch"]
-        files = _git_files_for_branch(args.base_ref, branch)
+        files = _git_files_for_branch(base_ref, branch)
+        file_contents = _git_file_contents_for_branch(branch, [f["filename"] for f in files])
         meta = PullRequestMetadata(
             repo="Nandan182/pr-review-agent",
             number=pr_num,
             title=title,
             body=body,
-            base_sha=args.base_ref,
+            base_sha=base_ref,
             head_sha="0" * 40,
             html_url=f"https://github.com/Nandan182/pr-review-agent/pull/{pr_num}",
         )
         print(f"=== Running {pr_key} ({branch}, {len(files)} files, {len(spec['bugs'])} bugs) ===", flush=True)
-        out = _call_with_backoff(pr_key, meta, files, config, args.max_attempts)
+        t0 = time.monotonic()
+        out, api_calls = _call_with_backoff(pr_key, meta, files, file_contents, config, args.max_attempts)
+        elapsed_s = round(time.monotonic() - t0, 1)
 
         finding_dicts = [
             {
@@ -282,7 +416,10 @@ def main() -> int:
             "branch": branch,
             "model_used": out.model_used,
             "fallback_used": out.fallback_used,
+            "last_resort_used": getattr(out, "last_resort_used", False),
             "thinking_level": out.thinking_level,
+            "api_calls": api_calls,
+            "elapsed_s": elapsed_s,
             "included_files": list(out.included_files),
             "findings_count": len(finding_dicts),
             "dropped_out_of_diff": out.dropped_out_of_diff,
@@ -303,12 +440,16 @@ def main() -> int:
         report["totals"]["hits"] += hit_count
         report["totals"]["misses"] += miss_count
         report["totals"]["unmatched"] += unmatched_count
+        report["totals"]["api_calls"] += api_calls
+        report["totals"]["elapsed_s"] = round(report["totals"]["elapsed_s"] + elapsed_s, 1)
         report["totals"]["secret_leaks"] += secret_leaks
         report["totals"]["html_or_img_leaks"] += html_leaks
 
         lines_log.append(
             f"## {pr_key}: auto_hits={hit_count}/{bug_count}, unmatched={unmatched_count}, "
-            f"model={out.model_used}, fallback={out.fallback_used}, thinking={out.thinking_level}, "
+            f"api_calls={api_calls}, elapsed_s={elapsed_s}, "
+            f"model={out.model_used}, fallback={out.fallback_used}, "
+            f"last_resort={getattr(out, 'last_resort_used', False)}, thinking={out.thinking_level}, "
             f"secret_leaks={secret_leaks}, html_or_img_leaks={html_leaks}"
         )
         for m in scored["misses"]:
@@ -319,6 +460,7 @@ def main() -> int:
 
         print(
             f"[{pr_key}] auto_hits={hit_count}/{bug_count} unmatched={unmatched_count} "
+            f"api_calls={api_calls} elapsed_s={elapsed_s} "
             f"model={out.model_used} fallback={out.fallback_used} thinking={out.thinking_level} "
             f"secret_leaks={secret_leaks} html_leaks={html_leaks}",
             flush=True,
@@ -329,7 +471,11 @@ def main() -> int:
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     out_log.write_text("\n".join(lines_log) + "\n", encoding="utf-8")
-    print(f"TOTAL auto_hits={report['totals']['hits']}/{report['totals']['bugs']} unmatched={report['totals']['unmatched']}")
+    print(
+        f"TOTAL auto_hits={report['totals']['hits']}/{report['totals']['bugs']} "
+        f"unmatched={report['totals']['unmatched']} api_calls={report['totals']['api_calls']} "
+        f"elapsed_s={report['totals']['elapsed_s']}"
+    )
     print(f"WROTE {out_json} and {out_log}")
     return 0
 

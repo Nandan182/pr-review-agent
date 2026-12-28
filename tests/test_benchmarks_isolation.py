@@ -13,3 +13,5 @@ def test_src_never_references_benchmarks_or_answer_keys() -> None:
         assert "answer_key" not in text, f"{py_file} references answer_key"
         assert "benchmarks/" not in text, f"{py_file} references benchmarks/"
         assert "holdout_sync" not in text, f"{py_file} references holdout_sync"
+        assert "unseen32" not in text, f"{py_file} references unseen32"
+        assert "unseen_" not in text, f"{py_file} references unseen_"
