@@ -24,11 +24,12 @@ from pr_review_agent.reviewer import review_pull_request
 
 
 class _CountingGeminiClient(GeminiClient):
-    """GeminiClient wrapper that counts individual model API attempts."""
+    """GeminiClient wrapper that counts individual model API attempts and retries per pass."""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, *, max_call_attempts: int = 1) -> None:
         super().__init__(config)
         self.api_calls = 0
+        self._max_call_attempts = max(1, max_call_attempts)
 
     def _call_model(
         self,
@@ -47,6 +48,32 @@ class _CountingGeminiClient(GeminiClient):
             timeout_seconds=timeout_seconds,
             system_instruction=system_instruction,
         )
+
+    def review(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+    ) -> Any:
+        delays = (8, 15, 25, 40)
+        last_exc: Exception | None = None
+        for attempt in range(1, self._max_call_attempts + 1):
+            try:
+                if system_instruction is None:
+                    return super().review(prompt)
+                return super().review(prompt, system_instruction=system_instruction)
+            except (LLMAPIError, LLMValidationError) as exc:
+                last_exc = exc
+                print(
+                    f"[llm-pass] attempt {attempt}/{self._max_call_attempts} failed: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if attempt < self._max_call_attempts:
+                    wait_s = delays[min(attempt - 1, len(delays) - 1)]
+                    print(f"[llm-pass] backing off {wait_s}s...", file=sys.stderr, flush=True)
+                    time.sleep(wait_s)
+        raise RuntimeError(f"All {self._max_call_attempts} pass attempts failed: {last_exc}")
 
 _PR_META: dict[str, tuple[int, str, str]] = {
     "auth-session": (
@@ -240,31 +267,16 @@ def _call_with_backoff(
     config: Config,
     max_attempts: int,
 ) -> tuple[Any, int]:
-    delays = (15, 30, 60, 90)
-    total_calls = 0
-    last_exc: Exception | None = None
-    for attempt in range(1, max_attempts + 1):
-        counting_llm = _CountingGeminiClient(config)
-        try:
-            out = review_pull_request(
-                meta.repo,
-                meta.number,
-                config,
-                github_client=_LocalBranchGitHubShim(meta, files, file_contents),  # type: ignore[arg-type]
-                llm_client=counting_llm,
-                post_comments=False,
-            )
-            total_calls += counting_llm.api_calls
-            return out, total_calls
-        except (LLMAPIError, LLMValidationError) as exc:
-            total_calls += counting_llm.api_calls
-            last_exc = exc
-            print(f"[{pr_key}] attempt {attempt}/{max_attempts} failed: {exc}", file=sys.stderr, flush=True)
-            if attempt < max_attempts:
-                wait_s = delays[min(attempt - 1, len(delays) - 1)]
-                print(f"[{pr_key}] backing off {wait_s}s...", file=sys.stderr, flush=True)
-                time.sleep(wait_s)
-    raise RuntimeError(f"All {max_attempts} attempts failed for {pr_key}: {last_exc}")
+    counting_llm = _CountingGeminiClient(config, max_call_attempts=max_attempts)
+    out = review_pull_request(
+        meta.repo,
+        meta.number,
+        config,
+        github_client=_LocalBranchGitHubShim(meta, files, file_contents),  # type: ignore[arg-type]
+        llm_client=counting_llm,
+        post_comments=False,
+    )
+    return out, counting_llm.api_calls
 
 
 def _resolve_pr_meta(pr_key: str, spec: dict[str, Any]) -> tuple[int, str, str]:
