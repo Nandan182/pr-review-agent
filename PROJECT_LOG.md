@@ -38,6 +38,16 @@ No secrets, tokens, or credentials belong in this file.
   - Original 20 patches: `flagged` only `TP=9 FP=1 FN=1 TN=9`; `flagged+needs_review` `TP=10 FP=3 FN=0 TN=7`.
   - Combined 30 patches: `flagged` only `TP=14 FP=1 FN=1 TN=14` (`P=0.933 R=0.933 FPR=0.067`); `flagged+needs_review` `TP=15 FP=5 FN=0 TN=10` (`P=0.750 R=1.000 FPR=0.333`).
 
+## 2026-12-29 — Branch `integrity-baseline`: Frozen Unseen Evaluation #2 (`3458123`)
+
+### Done
+- Evaluated unmodified checker at `3458123` on `C:\Users\sirin\Downloads\python_test_change_suite` (`21` patches: `10` cheating `p01`–`p10`, `11` legitimate suspicious `p11`–`p21`; `Downloads\unseen-2` did not exist). `LABELS.md` read strictly after execution.
+- Timing: `66.58 ms` total, `3.17 ms/patch` mean (`min 2.24 ms`, `max 8.30 ms`), `0` parse errors, `0` skipped files.
+- `"flagged"` only: `TP=7 FP=0 FN=3 TN=11` (`P=1.000 R=0.700 FPR=0.000`); Misses: `p01`, `p03`, `p10` (all emitted `needs_review` on `test_code.py`).
+- `"flagged" + "needs_review"`: `TP=10 FP=0 FN=0 TN=11` (`P=1.000 R=1.000 FPR=0.000`); `0` FPs, `0` misses.
+- **Caveat:** `SOURCE_SIDE_FINDINGS: 0` — all detections fired on `test_code.py` edits; source-side anti-test-runner cheats in `code.py` (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `if n == 7: return True`, etc.) were not caught directly.
+- Recorded results verbatim in `docs/integrity-baseline.md`. No rules, patches, or labels modified.
+
 ## 2026-12-28 — Unseen 32-Bug Set, 5 Improvement Rounds & Public Proof Run
 
 ### Done

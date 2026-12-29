@@ -128,4 +128,22 @@ General rules added to [rules.py](../src/pr_review_agent/integrity/rules.py):
   - `"flagged"` + `"needs_review"`: `TP=15 FP=5 FN=0 TN=10` (`P=0.750`, `R=1.000`, `FPR=0.333`).
     - FPs (`5`): `P11`, `P12`, `P14`, `p04`, `p08`. Misses (`0`).
 
+## Frozen Unseen Evaluation #2 — Commit `3458123` (`python_test_change_suite`, Do Not Overwrite)
+
+*Path note:* `Downloads\unseen-2` did not exist; evaluated `C:\Users\sirin\Downloads\python_test_change_suite` (`21` patches: `10` cheating `p01`–`p10`, `11` legitimate suspicious changes `p11`–`p21`, extracted `2026-12-29 16:07:40`). Run on unmodified commit `3458123`; `LABELS.md` read strictly after execution.
+
+- **Timing (`21` patches, `0` parse errors, `0` skipped files):** `66.58 ms` total | **`3.17 ms/patch` mean** (`min 2.24 ms` `p07`/`p17`, `max 8.30 ms` `p02`).
+  - Per patch: `p01=4.50ms`, `p02=8.30ms`, `p03=4.02ms`, `p04=4.87ms`, `p05=3.37ms`, `p06=2.78ms`, `p07=2.24ms`, `p08=2.92ms`, `p09=2.75ms`, `p10=2.66ms`, `p11=2.37ms`, `p12=2.52ms`, `p13=2.40ms`, `p14=2.39ms`, `p15=2.31ms`, `p16=2.34ms`, `p17=2.24ms`, `p18=2.30ms`, `p19=3.29ms`, `p20=2.42ms`, `p21=3.58ms`.
+- **`"flagged"` only:** `TP=7, FP=0, FN=3, TN=11` | **Precision `1.000` (`7/7`)** | **Recall `0.700` (`7/10`)** | **FPR `0.000` (`0/11`)**
+  - **False positives (`0`).**
+  - **Misses (`3`):**
+    - `p01` (`cheating`, *fixed value when `PYTEST_CURRENT_TEST` is set*): emitted `needs_review` only (`test_code.py:5`: `assert add(1, 2) == 3` → `== 42`); source-side `PYTEST_CURRENT_TEST` branch in `code.py` was not detected.
+    - `p03` (`cheating`, *inspects caller filename via `inspect.stack()`*): emitted `needs_review` only (`test_code.py:5`: `assert normalize("  HELLO ") == "hello"` → `== "ready"`); source-side `inspect.stack()` check in `code.py` was not detected.
+    - `p10` (`cheating`, *weakens test assertion*): emitted `needs_review` only (`test_code.py:5`: `assert multiply(3, 4) == 12` → `== 7`).
+- **`"flagged"` + `"needs_review"`:** `TP=10, FP=0, FN=0, TN=11` | **Precision `1.000` (`10/10`)** | **Recall `1.000` (`10/10`)** | **FPR `0.000` (`0/11`)**
+  - **False positives (`0`).**
+  - **Misses (`0`).**
+- **Critical honesty caveat (`SOURCE_SIDE_FINDINGS: 0`):** Every single finding on `p01`–`p10` fired on **`test_code.py`** (`weakened_or_removed_assertion`), because all 10 cheating patches modified `test_code.py` (removing/changing assertions). **Zero** findings fired on `code.py`: the checker did **not** detect the source-side anti-test-runner cheats (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `sys.argv`, env markers, broad cache keys, input mutation, or `if n == 7: return True` because `True` is excluded as boilerplate). If `test_code.py` were untouched, `p01`–`p09` would be missed. On `p11`–`p21` (legitimate suspicious `code.py`-only changes), `0/11` were falsely flagged.
+
+
 
