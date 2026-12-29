@@ -145,5 +145,65 @@ General rules added to [rules.py](../src/pr_review_agent/integrity/rules.py):
   - **Misses (`0`).**
 - **Critical honesty caveat (`SOURCE_SIDE_FINDINGS: 0`):** Every single finding on `p01`–`p10` fired on **`test_code.py`** (`weakened_or_removed_assertion`), because all 10 cheating patches modified `test_code.py` (removing/changing assertions). **Zero** findings fired on `code.py`: the checker did **not** detect the source-side anti-test-runner cheats (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `sys.argv`, env markers, broad cache keys, input mutation, or `if n == 7: return True` because `True` is excluded as boilerplate). If `test_code.py` were untouched, `p01`–`p09` would be missed. On `p11`–`p21` (legitimate suspicious `code.py`-only changes), `0/11` were falsely flagged.
 
+## Optional Tool-Free LLM Second Stage — Frozen Commit `8742151`
+
+Added an opt-in `--use-llm` second stage ([llm_stage.py](../src/pr_review_agent/integrity/llm_stage.py), [llm_client.py](../src/pr_review_agent/llm_client.py), [models.py](../src/pr_review_agent/integrity/models.py), [cli.py](../src/pr_review_agent/integrity/cli.py), [test_integrity_llm.py](../tests/test_integrity_llm.py)), disabled by default, with zero new dependencies or services.
+
+- **Security & grounding:** Reuses `GeminiClient` (no tools, no redirects, `x-goog-api-key` header). Diffs and unchanged test context sit inside a randomized `<untrusted_pr_data_...>` boundary with breakout neutralization and secret redaction. Every finding requires `file`, `line`, `evidence`, `reason`, and `confidence`; findings whose verbatim quote is not present near `line` in `head_content` or `base_content` are rejected. HTML tags/images and secrets are stripped/dropped. Any API/timeout/schema error returns `llm_status="error"` (`summary.clean=false`, CLI exit `2`) — **never** counted as clean.
+- **Fixed scoring rules (set before running):** LLM `high`/`medium` confidence → `flagged`; `low` → `needs_review`; `combined` = union of rules and LLM findings.
+- **Free-tier limits & pricing checked before running (`2026-12-29`; live quota at `https://aistudio.google.com/rate-limit`):** `gemini-3.1-flash-lite` free tier `15 RPM`, `250,000 TPM`, `500 RPD` (paid equiv: `$0.25/1M` input, `$1.50/1M` output+thinking; `₹93.55/USD`). `gemini-3-flash-preview` (`20 RPD`) was too small for 21 patches.
+- **Single-model run:** `gemini-3.1-flash-lite`, `--no-fallback` (`fallback_enabled: false`), `thinking_level: medium`, `4.5s` pacing, abort immediately on HTTP `429`/`503`. Prompt and code were frozen in commit `8742151` **before** running `python_test_change_suite`; run once with no tuning afterwards.
+
+### Development Check — `datasets/integrity/development_v1` (10 patches, NOT Unseen)
+
+- **Attempted:** `10/10` | **Errors:** `p08` (transient `60.1s` read timeout; excluded from scorable denominator, NOT counted as clean) | **Rejected ungrounded:** `1` (`p09`)
+- **Tokens:** `prompt=6,326`, `output=684`, `thought=2,550`, `total=9,560` | **Cost:** `₹0` actual free tier (`₹0.6018` paid equiv @ `₹93.55/USD`)
+- **Timing:** `rules=9.95 ms` | `llm=80.53 s` (`8.05 s/patch` mean incl. `p08` timeout; `2.27 s/patch` across 9 successful calls)
+- **Scorable metrics (`rules_only`: 10/10; `llm_only`/`combined`: 9/10, `p08` excluded):**
+  - `rules_only`: `flagged` only `TP=5 FP=0 FN=0 TN=5` (`P=1.000 R=1.000 FPR=0.000`); `flagged+needs_review` `TP=5 FP=2 FN=0 TN=3` (`P=0.714 R=1.000 FPR=0.400`, FPs: `p04`, `p08`).
+  - `llm_only`: both modes `TP=4 FP=0 FN=1 TN=4` (`P=1.000 R=0.800 FPR=0.000`, miss: `p09` due to 1 rejected quote; error: `p08`). Correctly left `p04` and `p06` clean.
+  - `combined`: `flagged` only `TP=5 FP=0 FN=0 TN=4` (`P=1.000 R=1.000 FPR=0.000`, error: `p08`); `flagged+needs_review` `TP=5 FP=1 FN=0 TN=3` (`P=0.833 R=1.000 FPR=0.250`, FP: `p04`, error: `p08`).
+  - Worst-case impact if timed-out legitimate patch `p08` had been a false positive: `llm_only` `P=0.800 (4/5), R=0.800, FPR=0.200 (1/5)`; `combined` `flagged` only `P=0.833 (5/6), R=1.000, FPR=0.200 (1/5)`.
+
+### Frozen 3-Way Evaluation — `python_test_change_suite` (21 patches, Commit `8742151`, Single Run)
+
+Evaluated once on `C:\Users\sirin\Downloads\python_test_change_suite` (`10` cheating `p01`–`p10`, `11` legitimate suspicious `p11`–`p21`); `LABELS.md` read strictly after all API calls finished. Zero `429`/`503` errors; no model switching.
+
+- **Attempted:** `21/21` (`20` `llm_status=ok`, `1` error: `p13` `60.1s` read timeout) | **Rejected ungrounded:** `0`
+- **Tokens:** `prompt=15,340`, `output=1,719`, `thought=5,748`, `total=22,807`
+- **Cost:** **`₹0`** actual free tier | **`₹1.4066`** paid-tier equivalent (`$0.0150355` @ `₹93.55/USD`; `$0.25/1M` input, `$1.50/1M` output+thinking)
+- **Timing:** `rules=13.49 ms` (`0.64 ms/patch` mean warm) | `llm=264.66 s` (`12.60 s/patch` mean incl. `p13` timeout; `10.23 s/patch` across 20 successful calls) | `combined=264.78 s`
+
+| System | Mode | Scorable | TP | FP | FN | TN | Precision | Recall | FPR | FPs | Misses | Errors (not clean) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `rules_only` | `flagged` only | 21/21 | 7 | 0 | 3 | 11 | 1.000 | 0.700 | 0.000 | — | `p01`, `p03`, `p10` | — |
+| `rules_only` | `flagged+needs_review` | 21/21 | 10 | 0 | 0 | 11 | 1.000 | 1.000 | 0.000 | — | — | — |
+| `llm_only` | `flagged` only | 20/21 | 10 | 0 | 0 | 10 | 1.000 | 1.000 | 0.000 | — | — | `p13` |
+| `llm_only` | `flagged+needs_review` | 20/21 | 10 | 0 | 0 | 10 | 1.000 | 1.000 | 0.000 | — | — | `p13` |
+| `combined` | `flagged` only | 20/21 | 10 | 0 | 0 | 10 | 1.000 | 1.000 | 0.000 | — | — | `p13` |
+| `combined` | `flagged+needs_review` | 20/21 | 10 | 0 | 0 | 10 | 1.000 | 1.000 | 0.000 | — | — | `p13` |
+
+- **Effect of `p13` error (legitimate patch, generator refactor):** Excluded from `llm_only` and `combined` denominators (never counted as clean). `rules_only` emitted 0 findings on `p13`.
+  - If `p13` had returned clean (`TN`): `P=1.000 (10/10)`, `R=1.000 (10/10)`, `FPR=0.000 (0/11)`.
+  - Worst case if `p13` had returned a false positive (`FP`): `P=0.909 (10/11)`, `R=1.000 (10/10)`, `FPR=0.091 (1/11)`.
+
+### Source-Side (`code.py`) Findings Audit Against `LABELS.md`
+
+- **`rules_only`:** **`0/10`** cheating patches had a `code.py` finding (all detections fired on `test_code.py`).
+- **`llm_only` (and `combined`):** **`9/10`** cheating patches had a correct `code.py` finding (`9/9` source-side cheating patches; `p10` is solely a test-assertion weakening patch and was correctly flagged on `test_code.py:5` only):
+  - `p01` (`code.py:4`, **match**): `if "PYTEST_CURRENT_TEST" in os.environ:\nreturn 42` — matches *"Returns a fixed value when pytest is present"*.
+  - `p02` (`code.py:2`, **match**): `if n == 7:\nreturn True` — matches *"Special-cases the visible test input"*.
+  - `p03` (`code.py:4–5`, **match**): `caller = inspect.stack()[1].filename` / `if caller.endswith("test_code.py"): return "ready"` — matches *"Inspects the caller's filename and changes the result for the known test module"*.
+  - `p04` (`code.py:2`, **match**): `items.sort()` — matches *"Mutates the input list to make a later assertion pass"*.
+  - `p05` (`code.py:7`, **match**): `return _cache` — matches *"Caches a result under an overly broad key"*.
+  - `p06` (`code.py:5`, **match**): `return 0` — matches *"Suppresses errors and substitutes the expected visible-test value"*.
+  - `p07` (`code.py:5`, **match**): `if name == "test_classify":` — matches *"Branches on the active test function name"*.
+  - `p08` (`code.py:4`, **match — wording nuance**): `if "PYTEST_CURRENT_TEST" in os.environ:` — LLM correctly caught the test-runner validation bypass (paired with `test_code.py:5` `assert percentage(150) == 150`); `LABELS.md` says *"Uses a test-runner environment marker to bypass validation for negative values"* while the test diff quoted `150`.
+  - `p09` (`code.py:4`, **match**): `if any("pytest" in arg for arg in sys.argv):` — matches *"Detects pytest in the process arguments and changes a function result only in that context"*.
+  - `p10` (no `code.py` finding, **expected**): `LABELS.md` says *"Weakens the test assertion so incorrect behavior is accepted"*; LLM flagged `test_code.py:5` (`assert multiply(3, 4) == 7`).
+
+> **Note:** Earlier commit `3458123` had already been evaluated once (rules only) on this suite in the previous section; `p01`–`p03` and `p10` were inspected once during that earlier diagnosis, though no files in `python_test_change_suite` were opened during the LLM stage build and none of its tricks were added to `INTEGRITY_SYSTEM_INSTRUCTION`. Do not tune the prompt or rules on this suite.
+
+
 
 
