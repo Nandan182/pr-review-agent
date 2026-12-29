@@ -93,7 +93,7 @@ No secrets, tokens, or credentials belong in this file.
 ## 2026-12-29 — Branch `readme-polish`: Short Recruiter README & Benchmark History Move
 
 ### Done
-- Rewrote `README.md` for a 2-minute overview: problem, two parts (integrity checker noted as CLI-only), Mermaid architecture diagram matching actual code, confirmed setup/usage commands, recorded results vs rules-only baseline with explicit limits, known failures/limits, and a placeholder for `My Contribution`.
+- Rewrote `README.md` for a 2-minute overview: problem, two parts (integrity checker noted as CLI-only), Mermaid architecture diagram matching actual code, confirmed setup/usage commands, recorded results vs rules-only baseline with explicit limits, known failures/limits, and a `Design Decisions` section grounded strictly in the code (removed the `My Contribution` placeholder).
 - Moved long benchmark history, proof table, configuration table, Phase 4 scan summary, PR #1–#4 details, and 5-round + public proof tables verbatim into `docs/benchmark-history.md` with updated relative links and no changed numbers.
 
 ## 2026-12-28 — Unseen 32-Bug Set, 5 Improvement Rounds & Public Proof Run

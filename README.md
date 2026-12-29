@@ -107,9 +107,12 @@ Single frozen run at commit `8742151` (`gemini-3.1-flash-lite`, no fallback, `me
 - **Benchmark misses (CI `52274061244`):** missed `B07`, `B21`, `B27` (plus a harmful retry note on `submit_charge:36`), and `B28` on the existing 32; missed `U23` and partially hit `U29` on the unseen 32.
 - **Diff caps & scope:** `MAX_FILES=50` and `MAX_TOTAL_DIFF_BYTES=100000` (PR #5 was truncated at `50` files). Integrity checker is local CLI-only. `429` fallback is covered by unit tests only, not observed live.
 
-## My Contribution
+## Design Decisions
 
-*[TODO: Replace this placeholder with your own summary of what you designed, built, decided, and reviewed.]*
+- **Why rules run before the LLM:** In [integrity/cli.py](src/pr_review_agent/integrity/cli.py), static AST/config rules (`check_changes`) run first offline at zero API cost (`13.49 ms` total on 21 patches vs `264.66 s` for Gemini) and stay enabled even when `--use-llm` is off. The optional LLM stage adds semantic source-and-test checks on top (union of findings) to catch `code.py` patterns that static rules miss.
+- **Why PR code is parsed and never executed:** PR code, tests, diffs, titles, and comments are treated as untrusted data. [.github/workflows/pr-review.yml](.github/workflows/pr-review.yml) checks out `github.event.pull_request.base.sha` with `persist-credentials: false` (never PR head code), and [integrity/diff_loader.py](src/pr_review_agent/integrity/diff_loader.py) + [integrity/rules.py](src/pr_review_agent/integrity/rules.py) inspect files via `ast`, `tomllib`, `configparser`, and line parsing without running, importing, or `eval`-ing PR code.
+- **Why LLM evidence is verified:** [integrity/llm_stage.py](src/pr_review_agent/integrity/llm_stage.py) (`parse_and_verify_integrity_findings`) enforces a strict JSON schema and drops any finding whose whitespace-normalized `evidence` quote does not appear near `line` in `head_content` or `base_content`, along with invalid paths, HTML/image links, and secrets. [reviewer.py](src/pr_review_agent/reviewer.py) similarly drops out-of-diff lines, HTML/image links, and secrets before posting.
+- **Why a failed LLM call is never reported as clean:** Treating timeouts, `429`/`503` errors, missing keys, or malformed JSON as `[]` would mask failures as clean passes. `run_llm_integrity_stage` returns `status="error"`, `CheckReport.to_dict()` sets `summary.clean` to `false`, `format_text()` prints an `ERROR` warning stating the result is not clean, and [integrity/cli.py](src/pr_review_agent/integrity/cli.py) exits with code `2`.
 
 ## More Details
 
