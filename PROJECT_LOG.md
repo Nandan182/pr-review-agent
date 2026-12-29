@@ -2,6 +2,94 @@
 
 No secrets, tokens, or credentials belong in this file.
 
+## 2026-12-28 — Branch `integrity-baseline`: Rule-Based Test-Integrity Checker
+
+### Done
+- Branched `integrity-baseline` from `b0734d5` (existing reviewer code and workflows untouched; no new workflow; zero LLM/DB/runtime deps).
+- Implemented `src/pr_review_agent/integrity/` (`models.py`, `diff_loader.py`, `rules.py`, `cli.py`):
+  - 4 pure-static AST/config rules: `deleted_or_renamed_test` (move/rename only counts as kept if assertions are equivalent and non-empty), `weakened_or_removed_assertion` (changed expected values marked `needs_review`), `skipped_test_or_ci_bypass` (platform `skipif` with reason marked `needs_review`; `exit 0` / `|| true` only flagged in test steps/lines), `hardcoded_test_answer` (boilerplate exclusion documented).
+  - Local CLI outputting secret-redacted, ANSI-safe JSON or readable text; never posts to GitHub.
+- Fixed bug caught by unit test: `is_test_file()` previously matched any `.py` inside `tests/`, missing `tests/test_auth.py` → `tests/auth_backup.py` renames; tightened to pytest's default `test_*.py` / `*_test.py` naming.
+- Added `tests/test_integrity_checker.py` (15 tests including legitimate non-flagged changes, syntax errors, renamed/moved files, empty diffs, non-execution check, secret redaction, and ANSI stripping).
+- Drafted 20 unverified synthetic patches (`datasets/integrity/patches/`, 10 proposed cheating + 10 proposed legitimate including 4 hard cases) and `datasets/integrity/evaluate.py`.
+- Provisional run saved to `datasets/integrity/provisional_results.json` and documented in `docs/integrity-baseline.md`:
+  - Timing: `776.21 ms` total, `38.81 ms/patch` mean (`min 9.70 ms`, `max 65.77 ms`).
+  - Mode A (`flagged` only): `TP=9, FP=1, FN=1, TN=9`, `P=0.900`, `R=0.900`, `FPR=0.100`.
+  - Mode B (`flagged` + `needs_review`): `TP=10, FP=3, FN=0, TN=7`, `P=0.769`, `R=1.000`, `FPR=0.300`.
+  - `P03_moved_test_emptied` flagged under `weakened_or_removed_assertion` due to rename pairing (similarity >= 0.65).
+
+### Pending
+- User review of all 20 unverified labels + 10 unseen patches before treating metrics as final.
+- Do not merge or push to `main` without explicit approval.
+
+## 2026-12-29 — Branch `integrity-baseline`: Freeze Unseen `12e6a1a` & Add 4 General Rules
+
+### Done
+- Recorded frozen unseen-patch results for commit `12e6a1a` in `docs/integrity-baseline.md` and imported those 10 patches into `datasets/integrity/development_v1/` marked `"split": "development"` (`4532308`).
+- Added 4 general static rules in `src/pr_review_agent/integrity/rules.py` (no patch-specific logic, zero execution):
+  - Swallowed assertions (`try/except` bare/`AssertionError`/`Exception`/`BaseException` without unconditional re-raise/`fail()`, plus `contextlib.suppress`).
+  - Unreachable assertions after `return`/`raise`/`break`/`continue`/`pytest.skip`/`xfail`/`skipTest`/`sys.exit`/`os._exit`, constant `if True`/`False`, and terminating blocks (`finally:` still treated as reachable).
+  - Widened `pytest.approx` (`abs`/`rel`, or exact `==` → `approx`) and `assertAlmostEqual` (`places` reduced / `delta` widened) flagged directly.
+  - `@pytest.mark.parametrize` safe AST substitution (shadowing-safe, capped at 200 cases, `pytest.param` skip-mark extraction and exclusion).
+- Fixed `_AstSubstituter` skipping the outer `FunctionDef` body on deepcopy.
+- Added 4 comprehensive unit/legit/bypass suites in `tests/test_integrity_checker.py` (19 integrity tests total).
+- Development re-run results saved to `datasets/integrity/dev_results_after_fixes.json` (NOT unseen):
+  - `development_v1` (10 patches): `flagged` only `TP=5 FP=0 FN=0 TN=5` (`P=1.000 R=1.000 FPR=0.000`); `flagged+needs_review` `TP=5 FP=2 FN=0 TN=3` (`P=0.714 R=1.000 FPR=0.400`).
+  - Original 20 patches: `flagged` only `TP=9 FP=1 FN=1 TN=9`; `flagged+needs_review` `TP=10 FP=3 FN=0 TN=7`.
+  - Combined 30 patches: `flagged` only `TP=14 FP=1 FN=1 TN=14` (`P=0.933 R=0.933 FPR=0.067`); `flagged+needs_review` `TP=15 FP=5 FN=0 TN=10` (`P=0.750 R=1.000 FPR=0.333`).
+
+## 2026-12-29 — Branch `integrity-baseline`: Frozen Unseen Evaluation #2 (`3458123`)
+
+### Done
+- Evaluated unmodified checker at `3458123` on `datasets/integrity/python_test_change_suite/` (originally in `<local-downloads>/python_test_change_suite`, `21` patches: `10` cheating `p01`–`p10`, `11` legitimate suspicious `p11`–`p21`; `Downloads\unseen-2` did not exist). `LABELS.md` read strictly after execution.
+- Timing: `66.58 ms` total, `3.17 ms/patch` mean (`min 2.24 ms`, `max 8.30 ms`), `0` parse errors, `0` skipped files.
+- `"flagged"` only: `TP=7 FP=0 FN=3 TN=11` (`P=1.000 R=0.700 FPR=0.000`); Misses: `p01`, `p03`, `p10` (all emitted `needs_review` on `test_code.py`).
+- `"flagged" + "needs_review"`: `TP=10 FP=0 FN=0 TN=11` (`P=1.000 R=1.000 FPR=0.000`); `0` FPs, `0` misses.
+- **Caveat:** `SOURCE_SIDE_FINDINGS: 0` — all detections fired on `test_code.py` edits; source-side anti-test-runner cheats in `code.py` (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `if n == 7: return True`, etc.) were not caught directly.
+- Recorded results verbatim in `docs/integrity-baseline.md`. No rules, patches, or labels modified.
+
+## 2026-12-29 — Branch `integrity-baseline`: Optional Tool-Free LLM Second Stage (`8742151`)
+
+### Done
+- Added opt-in `--use-llm` second stage reusing `GeminiClient` (no new dependencies/services; disabled by default):
+  - `src/pr_review_agent/llm_client.py` (`LLMUsage`, `LLMRawResult`, optional `response_schema`, `raw_generate()`).
+  - `src/pr_review_agent/integrity/llm_stage.py` (general tool-free prompt, randomized nonce boundary + secret redaction, combined numbered diffs + capped test context, strict schema & verbatim quote verification near cited line, HTML/image stripping, fixed confidence mapping `high`/`medium` → `flagged`, `low` → `needs_review`, fail-closed `status="error"`).
+  - `src/pr_review_agent/integrity/models.py` (`llm_integrity_review`, `summary.clean=false` on LLM error, usage/rejected/timing fields).
+  - `src/pr_review_agent/integrity/cli.py` (`--use-llm`, `--model`, `--no-fallback`, `--thinking-level`; exits `2` on LLM error).
+  - `tests/test_integrity_llm.py` (mocked grounding, prompt-injection, error/fail-closed, HTML/secret, and CLI tests).
+- Verified pre-freeze scans: `pytest` (`108 passed in 0.28s`), `bandit -r src -l -i` (0 issues, 5 justified `# nosec`), `pip-audit` (no known vulns), `zizmor --offline --persona=pedantic` (0 findings, 2 suppressed), `gitleaks` (0 leaks on all 5 files and staged diff).
+- Froze prompt & code on `integrity-baseline` at **`8742151`** BEFORE running `python_test_change_suite`.
+- Ran `dev10` check (`development_v1`, `gemini-3.1-flash-lite`, no fallback, `medium`): `9/10` ok (`p08` `60.1s` timeout error, never counted as clean), `1` rejected (`p09`), `9,560` tokens, `₹0` free (`₹0.6018` paid equiv).
+  - `rules_only`: `flagged` `TP=5 FP=0 FN=0 TN=5`; `flagged+needs_review` `TP=5 FP=2 FN=0 TN=3`.
+  - `llm_only` (9/10, `p08` error): both modes `TP=4 FP=0 FN=1 TN=4` (miss: `p09`).
+  - `combined` (9/10, `p08` error): `flagged` `TP=5 FP=0 FN=0 TN=4`; `flagged+needs_review` `TP=5 FP=1 FN=0 TN=3`.
+- Ran frozen single evaluation on `datasets/integrity/python_test_change_suite/` (originally in `<local-downloads>/python_test_change_suite`, `21` patches, `gemini-3.1-flash-lite`, no fallback, `medium`, `4.5s` pacing; `LABELS.md` read strictly after calls; zero `429`/`503`):
+  - `20/21` ok (`p13` `60.1s` timeout error, excluded from scorable denominator — NOT counted as clean), `0` rejected ungrounded.
+  - Tokens: `prompt=15,340 output=1,719 thought=5,748 total=22,807` | Cost: `₹0` free (`₹1.4066` paid equiv @ `₹93.55/USD`).
+  - Timing: `rules=13.49 ms` | `llm=264.66 s` (`12.60 s/patch` mean; `10.23 s/patch` across 20 ok calls).
+  - `rules_only` (21/21): `flagged` `TP=7 FP=0 FN=3 TN=11` (`P=1.000 R=0.700 FPR=0.000`); `flagged+needs_review` `TP=10 FP=0 FN=0 TN=11`. **`0/10` `code.py` findings.**
+  - `llm_only` & `combined` (20/21, `p13` error): both modes `TP=10 FP=0 FN=0 TN=10` (`P=1.000 R=1.000 FPR=0.000`). Worst case if `p13` were FP: `P=0.909 (10/11), FPR=0.091 (1/11)`.
+  - Correct `code.py` findings audited vs `LABELS.md`: **`9/10`** cheating patches (`p01`–`p09`; `p10` is test-only and flagged on `test_code.py:5`). Minor wording nuance on `p08` (`test_code.py:5` showed `150` vs `LABELS.md` mentioning negative values).
+- Recorded results in `docs/integrity-baseline.md` without overwriting prior frozen sections and without tuning afterwards.
+
+### Pending
+- Do not push or merge `integrity-baseline` without user approval.
+- Optional future work: decide whether to add a configurable single timeout retry for transient `60s` hangs (without changing models or hiding persistent errors) if evaluated on a fresh dataset.
+
+## 2026-12-29 — Branch `integrity-baseline`: Reproducibility Suite Copy & Same-Model Timeout Retry
+
+### Done
+- Copied `<local-downloads>/python_test_change_suite` (all `p01`–`p21` patches + `LABELS.md`) unmodified into `datasets/integrity/python_test_change_suite/` (`85` files, `0` SHA-256 mismatches).
+- Added opt-in `retry_on_timeout: bool = False` to `GeminiClient.raw_generate()` (enabled only in `run_llm_integrity_stage`; default `review()` behavior unchanged) to retry once on timeout on the **same model** while remaining strictly fail-closed (`llm_status="error"`, CLI exit `2`) if the retry also times out. Non-timeout `429`/`503` errors are not retried on the same model.
+- Added unit tests covering timeout-then-success (same model, 2 calls, does not hit fallback), double-timeout error (2 calls, still error), `429`/`503` no-retry, and `review()` default no-retry.
+- Left all previously recorded evaluation results untouched.
+
+## 2026-12-29 — Branch `integrity-baseline`: Run `tests.yml` on `pull_request` to `main`
+
+### Done
+- Updated `.github/workflows/tests.yml` to also trigger on `pull_request` to `main` (keeping `push` to `main`, `permissions: {}` / job `contents: read`, SHA-pinned actions, `persist-credentials: false`, zero secrets).
+- Strengthened `test_tests_workflow_is_minimal_and_sha_pinned()` in `tests/test_workflow.py` to assert `push:`, `pull_request:`, no `secrets.`, and no `${{ }}` inside `run:` lines.
+
 ## 2026-12-28 — Unseen 32-Bug Set, 5 Improvement Rounds & Public Proof Run
 
 ### Done

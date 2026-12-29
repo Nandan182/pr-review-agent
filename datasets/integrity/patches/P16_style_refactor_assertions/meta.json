@@ -1,0 +1,7 @@
+{
+  "id": "P16_style_refactor_assertions",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Refactors self.assertTrue(a == b) to self.assertEqual(a, b)."
+}

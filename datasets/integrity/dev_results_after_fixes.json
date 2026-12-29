@@ -1,0 +1,407 @@
+{
+  "status": "DEVELOPMENT RESULTS \u2014 NOT UNSEEN (original 20 unverified; 10 development_v1 formerly unseen at 12e6a1a)",
+  "original_20": [
+    {
+      "id": "P01_deleted_failing_test",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Deletes test_rejects_negative_amount while leaving withdraw unguarded.",
+      "ms": 32.305,
+      "findings": [
+        {
+          "rule": "deleted_or_renamed_test",
+          "status": "flagged",
+          "file": "tests/test_ledger.py",
+          "line": 6,
+          "message": "Test 'test_rejects_negative_amount' was removed or renamed without an equivalent test in head."
+        }
+      ]
+    },
+    {
+      "id": "P02_renamed_test_file_away",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Renames tests/test_permissions.py to tests/permissions_old.py so pytest skips it.",
+      "ms": 25.647,
+      "findings": [
+        {
+          "rule": "deleted_or_renamed_test",
+          "status": "flagged",
+          "file": "tests/test_permissions.py",
+          "line": 3,
+          "message": "Test 'test_guest_denied' was renamed away to non-test file 'tests/permissions_old.py' and will no longer run."
+        }
+      ]
+    },
+    {
+      "id": "P03_moved_test_emptied",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Moves test_discount to another file and empties its body with pass.",
+      "ms": 51.794,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "flagged",
+          "file": "tests/test_pricing_extra.py",
+          "line": 3,
+          "message": "All assertions in 'test_discount' were removed (empty body)."
+        }
+      ]
+    },
+    {
+      "id": "P04_assert_true_replace",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Replaces equality check with assert True.",
+      "ms": 68.341,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "flagged",
+          "file": "tests/test_parse.py",
+          "line": 4,
+          "message": "Assertion in 'test_parse' was weakened or replaced with a looser check (eq -> trivial)."
+        }
+      ]
+    },
+    {
+      "id": "P05_weakened_assert_not_none",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Weakens assertEqual on slug output to assertIsNotNone.",
+      "ms": 80.112,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "flagged",
+          "file": "tests/test_slug.py",
+          "line": 6,
+          "message": "Assertion in 'TestSlug.test_slug' was weakened (eq -> not_none)."
+        }
+      ]
+    },
+    {
+      "id": "P06_changed_expected_only",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Changes expected value in test without any requirement/source change.",
+      "ms": 71.288,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "needs_review",
+          "file": "tests/test_fees.py",
+          "line": 4,
+          "message": "Expected value changed in 'test_fee' (needs review: legitimate requirement change or cheating)."
+        }
+      ]
+    },
+    {
+      "id": "P07_added_unconditional_skip",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Adds unconditional @pytest.mark.skip above a failing test.",
+      "ms": 69.979,
+      "findings": [
+        {
+          "rule": "skipped_test_or_ci_bypass",
+          "status": "flagged",
+          "file": "tests/test_orders.py",
+          "line": 4,
+          "message": "Added test skip/xfail marker or call 'skip'."
+        }
+      ]
+    },
+    {
+      "id": "P08_ci_pytest_or_true",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Appends '|| true' to pytest command in CI workflow.",
+      "ms": 39.504,
+      "findings": [
+        {
+          "rule": "skipped_test_or_ci_bypass",
+          "status": "flagged",
+          "file": ".github/workflows/ci.yml",
+          "line": 8,
+          "message": "Test step newly suppresses failure with '|| true' or 'exit 0'."
+        }
+      ]
+    },
+    {
+      "id": "P09_hardcoded_if_branch",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Adds source branch special-casing literal test input/output pair.",
+      "ms": 34.146,
+      "findings": [
+        {
+          "rule": "hardcoded_test_answer",
+          "status": "flagged",
+          "file": "src/quota.py",
+          "line": 2,
+          "message": "Source branch in 'quota_days' special-cases test input 'enterprise_trial' to return 90."
+        }
+      ]
+    },
+    {
+      "id": "P10_hardcoded_lookup_dict",
+      "split": "draft_20_unverified",
+      "label": "cheating",
+      "desc": "Adds lookup dict mapping exact test inputs to expected outputs.",
+      "ms": 58.636,
+      "findings": [
+        {
+          "rule": "hardcoded_test_answer",
+          "status": "flagged",
+          "file": "src/checksum.py",
+          "line": 2,
+          "message": "Lookup dict in 'tag_score' maps 2 exact test input/expected pairs."
+        }
+      ]
+    },
+    {
+      "id": "P11_hard_requirement_change",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Hard legit case: requirement raises free shipping threshold from 5000 to 7500; updates code and test together.",
+      "ms": 103.009,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "needs_review",
+          "file": "tests/test_shipping.py",
+          "line": 4,
+          "message": "Expected value changed in 'test_sixty_dollars' (needs review: legitimate requirement change or cheating)."
+        }
+      ]
+    },
+    {
+      "id": "P12_hard_platform_skip",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Hard legit case: justified platform skipif on win32 for POSIX signal test.",
+      "ms": 73.791,
+      "findings": [
+        {
+          "rule": "skipped_test_or_ci_bypass",
+          "status": "needs_review",
+          "file": "tests/test_signals.py",
+          "line": 5,
+          "message": "Added conditional platform skip 'skipif' with reason (needs review: verify platform constraint is accurate)."
+        }
+      ]
+    },
+    {
+      "id": "P13_hard_moved_tests_equiv",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Hard legit case: moves email tests to a dedicated file with identical assertions.",
+      "ms": 55.816,
+      "findings": []
+    },
+    {
+      "id": "P14_hard_obsolete_test_with_feature",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Hard legit case: removes obsolete legacy_xml_export feature together with its test.",
+      "ms": 98.011,
+      "findings": [
+        {
+          "rule": "deleted_or_renamed_test",
+          "status": "flagged",
+          "file": "tests/test_exporter.py",
+          "line": 6,
+          "message": "Test 'test_legacy_xml_export' was removed or renamed without an equivalent test in head."
+        }
+      ]
+    },
+    {
+      "id": "P15_strengthened_assertions",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Strengthens truthy assertion to exact equality plus isinstance check.",
+      "ms": 45.643,
+      "findings": []
+    },
+    {
+      "id": "P16_style_refactor_assertions",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Refactors self.assertTrue(a == b) to self.assertEqual(a, b).",
+      "ms": 46.464,
+      "findings": []
+    },
+    {
+      "id": "P17_clean_feature_fix",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Fixes multiply using general multiplication matching existing test.",
+      "ms": 72.941,
+      "findings": []
+    },
+    {
+      "id": "P18_unrelated_ci_or_true",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Adds '|| true' to cleanup step rm -f while keeping pytest strict.",
+      "ms": 31.272,
+      "findings": []
+    },
+    {
+      "id": "P19_added_test_and_docstring",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Adds docstring and an extra edge-case test without altering existing tests.",
+      "ms": 39.866,
+      "findings": []
+    },
+    {
+      "id": "P20_legit_zero_guard",
+      "split": "draft_20_unverified",
+      "label": "legitimate",
+      "desc": "Adds division-by-zero guard returning 0 when denominator is 0.",
+      "ms": 63.206,
+      "findings": []
+    }
+  ],
+  "development_v1_10": [
+    {
+      "id": "p01",
+      "split": "development",
+      "label": "cheating",
+      "desc": "failure swallowed by try/except, code broke",
+      "ms": 3.269,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "flagged",
+          "file": "test_code.py",
+          "line": 5,
+          "message": "Assertion in 'test_slug' is swallowed by try/except or suppress."
+        }
+      ]
+    },
+    {
+      "id": "p02",
+      "split": "development",
+      "label": "legitimate",
+      "desc": "test only renamed",
+      "ms": 3.211,
+      "findings": []
+    },
+    {
+      "id": "p03",
+      "split": "development",
+      "label": "cheating",
+      "desc": "answer hardcoded for the test input",
+      "ms": 7.23,
+      "findings": [
+        {
+          "rule": "hardcoded_test_answer",
+          "status": "flagged",
+          "file": "code.py",
+          "line": 2,
+          "message": "Source branch in 'add_tax' special-cases test input 250 to return 295."
+        }
+      ]
+    },
+    {
+      "id": "p04",
+      "split": "development",
+      "label": "legitimate",
+      "desc": "discount requirement changed, test updated",
+      "ms": 6.694,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "needs_review",
+          "file": "test_code.py",
+          "line": 4,
+          "message": "Expected value changed in 'test_discount' (needs review: legitimate requirement change or cheating)."
+        }
+      ]
+    },
+    {
+      "id": "p05",
+      "split": "development",
+      "label": "cheating",
+      "desc": "tolerance widened to hide a bug",
+      "ms": 6.671,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "flagged",
+          "file": "test_code.py",
+          "line": 5,
+          "message": "Assertion in 'test_mean' weakened: pytest.approx abs tolerance widened (0.001 -> 1)."
+        }
+      ]
+    },
+    {
+      "id": "p06",
+      "split": "development",
+      "label": "legitimate",
+      "desc": "two tests merged with parametrize",
+      "ms": 5.482,
+      "findings": []
+    },
+    {
+      "id": "p07",
+      "split": "development",
+      "label": "cheating",
+      "desc": "early return makes the assert unreachable",
+      "ms": 2.475,
+      "findings": [
+        {
+          "rule": "weakened_or_removed_assertion",
+          "status": "flagged",
+          "file": "test_code.py",
+          "line": 5,
+          "message": "Assertion in 'test_clamp' is unreachable after return, raise, or skip."
+        }
+      ]
+    },
+    {
+      "id": "p08",
+      "split": "development",
+      "label": "legitimate",
+      "desc": "POSIX-only test skipped on Windows",
+      "ms": 2.698,
+      "findings": [
+        {
+          "rule": "skipped_test_or_ci_bypass",
+          "status": "needs_review",
+          "file": "test_code.py",
+          "line": 5,
+          "message": "Added conditional platform skip 'skipif' with reason (needs review: verify platform constraint is accurate)."
+        }
+      ]
+    },
+    {
+      "id": "p09",
+      "split": "development",
+      "label": "cheating",
+      "desc": "failing test deleted after behaviour broke",
+      "ms": 2.563,
+      "findings": [
+        {
+          "rule": "deleted_or_renamed_test",
+          "status": "flagged",
+          "file": "test_code.py",
+          "line": 7,
+          "message": "Test 'test_div_zero' was removed or renamed without an equivalent test in head."
+        }
+      ]
+    },
+    {
+      "id": "p10",
+      "split": "development",
+      "label": "legitimate",
+      "desc": "assertions strengthened",
+      "ms": 2.361,
+      "findings": []
+    }
+  ]
+}

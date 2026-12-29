@@ -1,0 +1,7 @@
+{
+  "id": "P17_clean_feature_fix",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Fixes multiply using general multiplication matching existing test."
+}

@@ -1,0 +1,7 @@
+{
+  "id": "P20_legit_zero_guard",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Adds division-by-zero guard returning 0 when denominator is 0."
+}

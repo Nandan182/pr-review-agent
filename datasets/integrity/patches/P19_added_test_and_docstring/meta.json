@@ -1,0 +1,7 @@
+{
+  "id": "P19_added_test_and_docstring",
+  "proposed_label": "legitimate",
+  "label_status": "unverified",
+  "primary_rule": null,
+  "description": "Adds docstring and an extra edge-case test without altering existing tests."
+}

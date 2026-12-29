@@ -67,12 +67,19 @@ def test_tests_workflow_is_minimal_and_sha_pinned() -> None:
     content = tests_workflow.read_text(encoding="utf-8")
     lines = content.splitlines()
     assert "permissions: {}" in lines
+    assert "push:" in content
+    assert "pull_request:" in content
     assert "contents: read" in content
     assert "pull-requests: write" not in content
     assert "pull_request_target" not in content
+    assert "secrets." not in content
     assert "persist-credentials: false" in content
     assert "requirements-dev.txt" in content
     assert "python -m pytest -v" in content
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("run:"):
+            assert "${{" not in stripped, f"Untrusted expression inside run line: {stripped}"
     uses_refs = [
         line.strip().split("uses:", 1)[1].split("#", 1)[0].strip()
         for line in lines
