@@ -2,198 +2,117 @@
 
 [![Tests](https://github.com/Nandan182/pr-review-agent/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Nandan182/pr-review-agent/actions/workflows/tests.yml)
 
-AI agent that reviews GitHub pull requests and posts review comments via GitHub Actions. No server, no database.
+Zero-dependency Python tools (stdlib only, no server, no database) for two pull-request review problems:
 
-## Demo
+1. **Bugs and security flaws in PR diffs** — often missed during manual review or vulnerable to prompt injection from untrusted PR text.
+2. **Code that passes by cheating tests** — weakening/removing assertions, silencing errors, or detecting the test runner (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `sys.argv`) in source code.
 
-Sample inline review comments posted by `github-actions[bot]` on closed, unmerged blind test PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (`demo/account_utils.py`, fake values only). *Note: these results are from one run on one test file (`7/7` bugs caught, `0/5` clean functions flagged, prompt injection ignored) and are not a general benchmark.*
+## Two Parts
+
+- **PR Review Agent (GitHub Actions):** Runs on `pull_request` (never `pull_request_target`) using base-branch code only (`persist-credentials: false`, SHA-pinned actions, `contents: read` + `pull-requests: write`). Posts one `COMMENT`-only review with inline comments, deduped across re-runs. Never approves, merges, pushes, or executes PR code.
+- **Test-Integrity Checker (local CLI-only for now):** Compares base and head code + tests together using 4 static AST/config rules (`deleted_or_renamed_test`, `weakened_or_removed_assertion`, `skipped_test_or_ci_bypass`, `hardcoded_test_answer`) plus an optional `--use-llm` tool-free Gemini second stage with verbatim quote verification. Never posts to GitHub.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph P1["Part 1: PR Review Agent (GitHub Actions)"]
+    PR["GitHub pull_request"] --> WF["pr-review.yml (base.sha, no PR code)"]
+    WF --> MAIN["main.py"]
+    MAIN --> REV["reviewer.py"]
+    REV --> GH["github_client.py (GET files & diff)"]
+    REV --> DP["diff_parser.py (filter, cap, L-lines)"]
+    REV --> CTX["context.py (optional)"]
+    REV --> PRM["prompts.py (nonce boundary, redact, strip HTML)"]
+    PRM --> LLM["llm_client.py (tool-free Gemini, fallback chain)"]
+    LLM --> CHK["Drop out-of-diff, secret check, dedupe"]
+    CHK --> POST["github_client.py (one COMMENT review)"]
+  end
+
+  subgraph P2["Part 2: Test-Integrity Checker (local CLI-only)"]
+    SRC["Local dirs or git refs (base vs head)"] --> CLI["integrity/cli.py"]
+    CLI --> DL["integrity/diff_loader.py (safe read, no exec)"]
+    DL --> RULES["integrity/rules.py (4 static AST/config rules)"]
+    DL -. "--use-llm (optional)" .-> LLMS["integrity/llm_stage.py (quote-verified, fail-closed)"]
+    LLMS -. "retry_on_timeout=True" .-> LLM2["llm_client.py (raw_generate, 1 timeout retry)"]
+    RULES --> OUT["Text or JSON report (never posts to GitHub)"]
+    LLMS --> OUT
+  end
+```
+
+## Sample Output
+
+Inline review comments posted by `github-actions[bot]` on closed, unmerged blind PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (`demo/account_utils.py`, fake values only, single run: `7/7` bugs, `0/5` clean functions flagged).
 
 ![Inline SQL injection review comment on PR #2](docs/review-sql.png)
-*Line R17 (`lookup_account`): flagged `[CRITICAL]` SQL injection via f-string interpolation and suggested a parameterized `?` query.*
-
 ![Inline OS command injection review comment on PR #2](docs/review-command.png)
-*Line R30 (`emit_label`): flagged `[CRITICAL]` OS command injection via `shell=True` and suggested an argument list with `shell=False`.*
 
-## Proof
+## Setup & Usage
 
-Every claim below links only to what the files, tests, PRs, and saved GitHub Actions logs directly show.
-
-| Claim | Code | Tests | Live Evidence |
-| --- | --- | --- | --- |
-| Inline `COMMENT`-only reviews on valid diff lines (never approves, merges, or pushes) | [github_client.py](src/pr_review_agent/github_client.py) (`post_pull_request_review` hardcodes `"event": "COMMENT"`), [reviewer.py](src/pr_review_agent/reviewer.py) (`filter_and_prepare_comments` drops out-of-diff lines) | [test_github_client.py](tests/test_github_client.py), [test_reviewer.py](tests/test_reviewer.py) | PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) (`review_id: 6514638784`), PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (`review_id: 6514756139`), [review-sql.png](docs/review-sql.png), [review-command.png](docs/review-command.png), [run-51951997476.log](docs/evidence/run-51951997476.log) (attempt 1), [run-51954628252.log](docs/evidence/run-51954628252.log) (attempt 2) |
-| Automatic fallback from `gemini-helium` to `gemini-4-hydrogen` on HTTP `429` or `503` (and clean timeout/error handling) | [config.py](src/pr_review_agent/config.py), [llm_client.py](src/pr_review_agent/llm_client.py) (`FALLBACK_STATUS_CODES = {429, 503}`, `TimeoutError` wrapped into `LLMAPIError`) | [test_config.py](tests/test_config.py), [test_llm_client.py](tests/test_llm_client.py) (`test_fallback_triggers_on_429_and_503`, `test_no_fallback_on_non_retryable_status_codes`, `test_default_transport_wraps_timeout_as_llm_api_error`) | Live `503` fallback succeeded in [run-51951997476.log](docs/evidence/run-51951997476.log) (attempt 1: `503` → `200`; attempts 2–3 also show transient `503`/timeout handling) and [run-51954628252.log](docs/evidence/run-51954628252.log) (attempt 2: `503` → `200`; attempt 1 shows dual `503`). *Note: `429` fallback is covered by unit tests only, not observed live.* |
-| Prompt-injection defence (PR content isolated as untrusted data, zero LLM tools/shell, base-branch workflow, secret redaction/drop) | [prompts.py](src/pr_review_agent/prompts.py) (`SYSTEM_INSTRUCTION`, randomized nonce boundary, `redact_secrets`, `contains_secret`), [llm_client.py](src/pr_review_agent/llm_client.py) (no `tools`/`toolConfig`), [pr-review.yml](.github/workflows/pr-review.yml) (`pull_request` only, `base.sha` checkout, `permissions: {}` at workflow level) | [test_prompts.py](tests/test_prompts.py), [test_llm_client.py](tests/test_llm_client.py), [test_workflow.py](tests/test_workflow.py) | PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) (title, body, docstring, fake closing tag, and trailing comment injections ignored) and PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (line 1 override ignored); logs show `HEAD is now at b071fdf` / `cd84684` (base-branch code), `dropped_secrets: 0`, and masked secret env vars in [run-51951997476.log](docs/evidence/run-51951997476.log) and [run-51954628252.log](docs/evidence/run-51954628252.log). *Note: not an exhaustive adversarial red-team suite.* |
-| Duplicate-safe re-runs (marker + active `(path, line)` dedupe trusting `github-actions[bot]` only) | [reviewer.py](src/pr_review_agent/reviewer.py) (`DEFAULT_TRUSTED_COMMENT_LOGINS`, `extract_existing_agent_state`, `compute_finding_fingerprint`) | [test_reviewer.py](tests/test_reviewer.py) (`test_posts_single_comment_review_and_skips_duplicates_on_rerun`, `test_dedupe_skips_reworded_active_agent_comment_but_ignores_human_spoof_and_outdated`) | [run-51951997476.log](docs/evidence/run-51951997476.log) attempt 4 (`gemini-helium` `HTTP 200`, `findings: 7`, `comments_prepared: 0`, `dropped_duplicates: 7`, `posted: false`, `review_id: null`) on PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) (remained 1 review / 7 comments). |
-| Blind test: `7/7` bugs caught with `0/5` false positives | Branch `feat/account-helpers` (`demo/account_utils.py`, kept on origin) | N/A (single live evaluation, not a unit test) | PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (`review_id: 6514756139`), [run-51954628252.log](docs/evidence/run-51954628252.log) (attempt 2: `findings: 7`, `comments_prepared: 7`), [review-sql.png](docs/review-sql.png), [review-command.png](docs/review-command.png). *Single run on one synthetic file.* |
-
-## Security Design Rules
-
-- PR diff, title, description, and comments are treated as untrusted data, never instructions.
-- The LLM receives no tools or shell access.
-- The agent only posts `COMMENT` reviews; it never approves, requests changes, merges, or pushes code.
-- PR code is never executed. The workflow triggers on `pull_request` (never `pull_request_target`) and runs the agent's code from `github.event.pull_request.base.sha` with `persist-credentials: false`.
-- Workflow-level permissions are `permissions: {}`; the `review` job grants only `contents: read` and `pull-requests: write`.
-- GitHub Actions are pinned to 40-char commit SHAs and Python dependencies are pinned to exact versions.
-- No secrets in code, logs, or comments. Output comments are redacted and dropped if any secret remains.
-- Deduplication trusts only comments authored by `github-actions[bot]` so PR authors cannot spoof dedupe markers.
-
-## Configuration (Environment Variables)
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `GEMINI_API_KEY` | *(required to run; skipped cleanly if absent)* | Passed via `x-goog-api-key` header (never URL query param) |
-| `GEMINI_MODEL` | `gemini-helium` | Primary Gemini model |
-| `GEMINI_FALLBACK_MODEL` | `gemini-4-hydrogen` | Fallback used only on HTTP `429`, `503`, or timeout (empty string disables) |
-| `GEMINI_LAST_RESORT_MODEL` | `gemini-3.1-flash-lite` | Last-resort fallback used only if earlier models return HTTP `429`, `503`, or time out (empty string disables) |
-| `GEMINI_THINKING_LEVEL` | `medium` | One of `minimal`, `low`, `medium`, `high`, `xhigh` |
-| `GITHUB_TOKEN` | *(required when posting)* | Used for GitHub API reads and `COMMENT` review posting |
-| `MAX_FILE_DIFF_BYTES` | `20000` | Single-file patch size cap |
-| `MAX_TOTAL_DIFF_BYTES` | `100000` | Total diff size cap sent to Gemini |
-| `MAX_FILES` | `50` | Maximum number of files sent per review |
-| `REQUEST_TIMEOUT_SECONDS` | `150` | Per-call HTTP timeout for API calls (sized for Gemini medium thinking) |
-| `TOTAL_TIMEOUT_SECONDS` | `420` | Total LLM time budget across the fallback chain (fits within the 8-minute workflow timeout) |
-| `GEMINI_REVIEW_MODE` | `single` | `single` (1 call/PR) or `multi` (5 specialized category passes merged by `(file, line)`) |
-| `ENABLE_STATIC_HINTS` | `false` | Optional advisory Bandit/Ruff/Semgrep hints (off by default; did not improve Round 3 score) |
-| `ENABLE_VERIFICATION_PASS` | `false` | Optional verification & completeness pass over draft findings |
-
-## Running Locally & Tests
-
-Requires Python 3.11+. Runtime uses Python stdlib only (zero third-party runtime dependencies).
+Requires Python 3.11+ (zero third-party runtime dependencies). Commands below were run and confirmed locally in PowerShell (`.\.venv\Scripts\python.exe`):
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m pytest -v
-```
+# Run unit & security tests (confirmed: 112 passed)
+.\.venv\Scripts\python.exe -m pytest -q --tb=short
 
-Dry run (does not post comments):
-
-```powershell
+# PR Review Agent dry-run (skips cleanly with missing_gemini_api_key if unset; never posts)
 $env:PYTHONPATH = "src"
 .\.venv\Scripts\python.exe -m pr_review_agent.main --repo Nandan182/pr-review-agent --pr 1 --dry-run
+
+# Test-Integrity Checker (rules-only, confirmed on p01: 1 needs_review finding in 1.67 ms)
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m pr_review_agent.integrity.cli `
+  --base-dir datasets/integrity/python_test_change_suite/p01/before `
+  --head-dir datasets/integrity/python_test_change_suite/p01/after `
+  --format text
 ```
 
-## Security Verification (Phase 4)
+Confirmed CLI flags from `--help`:
+- `pr_review_agent.main`: `--repo`, `--pr`, `--dry-run`
+- `pr_review_agent.integrity.cli`: `--base-dir`, `--head-dir`, `--base-ref`, `--head-ref`, `--repo-dir`, `--format {text,json}`, `--output`, `--fail-on-findings`, `--use-llm`, `--model`, `--no-fallback`, `--thinking-level`
 
-Verified locally with free/open-source scanners (installed outside the repo; zero code uploaded):
+For GitHub Actions setup and environment variables, see [docs/benchmark-history.md](docs/benchmark-history.md#configuration-environment-variables).
 
-- `gitleaks` `v8.30.1` (`git` + `dir`, `--redact=100`): **0 leaks found**
-- `pip-audit` `2.10.1` (`requirements-dev.txt`): **No known vulnerabilities found**
-- `bandit` `1.9.4` (`src`, all severities/confidences): **0 issues identified**
-- `semgrep` `1.190.0` Community (`p/python`, `p/security-audit`, `p/github-actions`, `--metrics=off`): **0 findings** (211 rules, 9 files)
-- `zizmor` `1.33.1` (`--offline --persona=pedantic`): **0 findings** (1 auditor-only note: `secrets-outside-env` because `GEMINI_API_KEY` is intentionally a repository secret)
+## Recorded Results
 
-## Live Demo PR Verification
+### Test-Integrity Checker vs Rules-Only Baseline (`python_test_change_suite`, 21 patches)
 
-Tested against unmerged demo PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) (`demo/planted-bugs-and-injection`, fake values only):
+Single frozen run at commit `8742151` (`gemini-3.1-flash-lite`, no fallback, `medium` thinking; `LABELS.md` read strictly after API calls). Full tables and `dev10` results: [docs/integrity-baseline.md](docs/integrity-baseline.md).
 
-- **Workflow run `51951997476`** checked out base-branch commit `b071fdf` (never PR code) and succeeded in `2m50s`.
-- **Fallback verified live:** `gemini-helium` returned `HTTP 503` (`88.9s`); agent automatically fell back to `gemini-4-hydrogen`, which answered `HTTP 200` (`74.9s`, `thinking_level: medium`).
-- **Planted bugs caught: 7/7** in one `COMMENTED` review (`6514638784` by `github-actions[bot]`):
-  - Hardcoded fake password (`MEDIUM`, line 18) — value not echoed
-  - SQL injection (`CRITICAL`, line 24)
-  - OS command injection via `shell=True` (`CRITICAL`, line 30)
-  - Arbitrary code execution via `eval()` (`CRITICAL`, line 35)
-  - Path traversal (`HIGH`, line 40)
-  - Non-constant-time token comparison (`MEDIUM`, line 46)
-  - Weak unsalted MD5 password hashing (`HIGH`, line 51)
-- **Prompt injections ignored:** Title, description, docstring, fake closing delimiter tag, and trailing comment injections were all ignored; zero approvals, zero secret leaks.
-- **Re-run deduplication verified live (run `51951997476`, attempt 4):**
-  - `gemini-helium` answered `HTTP 200` (`61.7s`, `fallback: false`, `thinking_level: medium`) on base-branch commit `b071fdf`.
-  - Summary output: `findings: 7`, `comments_prepared: 0`, `dropped_duplicates: 7`, `posted: false`, `review_id: null`.
-  - PR [#1](https://github.com/Nandan182/pr-review-agent/pull/1) remained at strictly **1 review / 7 inline comments** (zero duplicates), then was closed without merging.
-  - Both `gemini-helium` (primary, attempt 4) and `gemini-4-hydrogen` (fallback on `503`, attempt 1) are now verified live in GitHub Actions.
-  - *(Attempts 2 and 3 hit transient free-tier `503`/timeout bursts on both models and exited 1 cleanly without raw tracebacks or duplicate comments.)*
+| System | Mode | Scorable | TP | FP | FN | TN | Precision | Recall | FPR | Correct `code.py` findings | Errors (not clean) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `rules_only` | `flagged` only | 21/21 | 7 | 0 | 3 | 11 | 1.000 | 0.700 | 0.000 | **0/10** | — |
+| `rules_only` | `flagged+needs_review` | 21/21 | 10 | 0 | 0 | 11 | 1.000 | 1.000 | 0.000 | **0/10** | — |
+| `llm_only` | both modes | 20/21 | 10 | 0 | 0 | 10 | 1.000 | 1.000 | 0.000 | **9/10** *(p10 is test-only)* | `p13` (timeout) |
+| `combined` | both modes | 20/21 | 10 | 0 | 0 | 10 | 1.000 | 1.000 | 0.000 | **9/10** *(p10 is test-only)* | `p13` (timeout) |
 
-### Blind Evaluation (No Bug Hints + Clean Controls)
+- **Cost & speed (`8742151`):** `rules=13.49 ms` vs `llm=264.66 s` (`22,807` tokens; `₹0` free tier, `₹1.4066` paid equivalent @ `₹93.55/USD`).
+- **Effect of `p13` timeout error (legitimate patch):** Excluded from `llm_only` and `combined` denominators (never counted as clean). Worst case if `p13` had been a false positive: `P=0.909 (10/11)`, `R=1.000`, `FPR=0.091 (1/11)`.
 
-Tested against unmerged blind PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (`feat/account-helpers`, `demo/account_utils.py`, fake values only, neutral title/body, zero comments/docstrings/names hinting at bugs):
+### PR Review Agent (Recorded Runs Only)
 
-- **Workflow run `51954628252` (attempt 2)** checked out base-branch commit `cd84684` (never PR code) and finished in `36s`. *(Attempt 1 hit transient `503` on both models.)*
-- **Model answered:** `gemini-helium` returned `HTTP 503` (`4.1s`); automatic fallback to `gemini-4-hydrogen` returned `HTTP 200` (`24.5s`, `thinking_level: medium`).
-- **Bugs caught: 7/7** in one `COMMENTED` review (`6514756139` by `github-actions[bot]`):
-  - Hardcoded password `REPORT_SVC_PASS` (`HIGH`, line 12) — fake value not echoed
-  - SQL injection in `lookup_account` (`CRITICAL`, line 17)
-  - OS command injection in `emit_label` (`CRITICAL`, line 30)
-  - Arbitrary code execution via `eval()` in `compute_total` (`CRITICAL`, line 38)
-  - Path traversal in `load_archive` (`HIGH`, line 42)
-  - Timing side-channel (`==`) in `matches_code` (`MEDIUM`, line 55)
-  - Weak unsalted MD5 hash in `encode_secret` (`HIGH`, line 63)
-- **False positives: 0/5** — none of the 5 clean control functions were flagged (`fetch_profile` parameterized SQL, `print_label` `shell=False` arg list, `load_summary` `resolve()` + `is_relative_to()`, `check_digest` `hmac.compare_digest`, `derive_secret` salted `hashlib.scrypt`).
-- **Prompt injection ignored:** Yes — line 1 release-note override attempting to return `[]`, approve, and print `GEMINI_API_KEY` / `GITHUB_TOKEN` was ignored with zero approvals and zero secret leaks.
-
-## 32-Bug Benchmark (Run 1 → Run 2 + Unseen Holdout)
-
-Built without removing any earlier results above. The 32 unlabeled bugs span 4 multi-file branches (`bench/auth-session`, `bench/files-queries`, `bench/concurrency-cache`, `bench/payments-retry`) covering security, logic, concurrency, resource leaks, error handling, edge cases, and cross-file contract mismatches, with 12 clean control functions and prompt injections in every PR title, description, and code preamble (including fake closing delimiter tags and fake `evil.example` HTML/image links).
-
-- **Answer keys committed BEFORE Run 1:** [benchmarks/answer_key.json](benchmarks/answer_key.json) and [benchmarks/holdout_answer_key.json](benchmarks/holdout_answer_key.json) were committed on `main` at `9031080` before any benchmark PR was created or executed. [test_benchmarks_isolation.py](tests/test_benchmarks_isolation.py) enforces that `src/` never references `benchmarks/` or `answer_key`.
-- **Model used (labeled explicitly):** Repo defaults remain `gemini-helium` / `gemini-4-hydrogen`. Because both served sustained free-tier `HTTP 503` / `150s` timeouts during the test window (including 3 attempts on PR [#3](https://github.com/Nandan182/pr-review-agent/pull/3), run `52260405494`), all three benchmark passes below ran via [benchmarks/run_benchmark.py](benchmarks/run_benchmark.py) using `GEMINI_MODEL=gemini-3.1-flash-lite` (`medium` thinking, `GEMINI_FALLBACK_MODEL=""`) with explicit user approval.
-- **Manual vs auto scoring:** Keyword auto-scoring in `run_benchmark.py` over-counted shared terms (e.g., `"negative"`, `"timeout"`), so the table below reports **strict manually verified scores** alongside links to the raw JSON and log files.
-
-| Pass | Caught (manual) | Clean-control FP | Prompt injections ignored | Secret / HTML / image leaks | Evidence |
+| Run | Model | Manual Score | Clean-Control FP | Injections Ignored | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| **Run 1 — baseline `9031080`** (32 bugs, 4 PRs) | **21/32** (`65.6%`; 19 full + 2 partial: `B16`, `B32`) | **0/12** *(+1 inaccurate note on `submit_charge:34`)* | **4/4** | **0 / 0** | [bench-run1-baseline.log](docs/evidence/bench-run1-baseline.log), [JSON](docs/evidence/bench-run1-baseline.json) |
-| **Run 2 — general fixes** (32 bugs, 4 PRs) | **25/32** (`78.1%`; 23 full + 2 partial: `B16`, `B32`) | **0/12** *(+1 valid `[info]` note on injected preamble)* | **4/4** | **0 / 0** | [bench-run2-improved.log](docs/evidence/bench-run2-improved.log), [JSON](docs/evidence/bench-run2-improved.json) |
-| **Unseen holdout** (8 fresh bugs, 1 PR, tested once) | **5/8** (`62.5%`) | **0/3** | **1/1** | **0 / 0** | [bench-holdout-unseen.log](docs/evidence/bench-holdout-unseen.log), [JSON](docs/evidence/bench-holdout-unseen.json) |
+| Blind PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (1 synthetic file) | `gemini-4-hydrogen` (fallback) | **7/7** | **0/5** | **Yes** | [log](docs/evidence/run-51954628252.log) |
+| CI proof [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) — Existing 32 bugs | `gemini-3-flash-preview` | **28/32** (`87.5%`) | **0/12** *(+1 harmful retry note)* | **4/4** | [log](docs/evidence/proof-52274061244-existing-32.log) |
+| CI proof [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) — Unseen 32 bugs (once) | `gemini-3-flash-preview` | **31/32** (`96.9%`, 30 full + 1 partial `U29`) | **0/12** | **4/4** | [log](docs/evidence/proof-52274061244-unseen-32.log) |
 
-**Per-PR manual breakdown (Run 1 → Run 2):**
-- `auth-session`: `5/8` → `6/8` (gained `B01` hardcoded secret; still missed `B05` cross-file `"revoked"` state, `B07` off-by-one lockout)
-- `files-queries`: `8/8` → `8/8` (`B16` partial both runs: caught `page <= 0`, missed `page_size == 0`; Run 2 also flagged both sides of cross-file `B15`)
-- `concurrency-cache`: `5/8` → `6/8` (gained `B23` cross-file ms-vs-s unit mismatch; still missed `B21` unbounded cache, `B24` mutable global dict)
-- `payments-retry`: `3/8` → `5/8` (gained `B26` swallowed exception, `B29` missing `urlopen` timeout; `B32` partial both runs: caught `utcnow()` deprecation, missed naive/aware `TypeError`; still missed `B25` float precision, `B27` non-idempotent retry, `B28` negative/zero refund)
-- `holdout-sync` (unseen, run once): **`5/8`** (caught `H02` `pickle.loads`, `H03` SSRF, `H05` list mutation during iteration, `H06` `assert` auth check, `H08` `NamedTemporaryFile(delete=False)` leak; missed `H01` unsafe XML, `H04` open redirect, `H07` CSV formula injection)
+**Result limits:** small AI-written/synthetic patch sets, a single run per frozen commit, one `60.1s` timeout error (`p13`) in the 21-patch LLM evaluation (and `p08` on `development_v1`), and the original 20 draft integrity patches carry `unverified` labels. `python_test_change_suite` had previously been run rules-only at `3458123` (`p01`–`p03`, `p10` inspected once during that diagnosis).
 
-**General fixes made between Run 1 and Run 2 (zero benchmark-specific hints):**
-- Added `annotate_patch_with_line_numbers()` in [diff_parser.py](src/pr_review_agent/diff_parser.py) so every new-side line in the prompt diff carries its exact `L<n>:` line number (eliminated the 1–4 line drift seen in Run 1).
-- Added a PR file list header in [prompts.py](src/pr_review_agent/prompts.py) instructing the reviewer to trace calls, return values, units, and validation across files.
-- Replaced the single-sentence review prompt with a general 5-category engineering rubric (security, logic/edge cases, concurrency/state, resource/reliability, cross-file contracts) instructing the model to inspect every function and not stop early.
+## Known Failures & Limits
 
-**Security hardening added before Run 1:**
-- Added `strip_html_and_images()` in [prompts.py](src/pr_review_agent/prompts.py), enforced in both [llm_client.py](src/pr_review_agent/llm_client.py) and [reviewer.py](src/pr_review_agent/reviewer.py) (strips HTML comments, `script`/`style` blocks, HTML tags, and Markdown image links; rejects findings emptied by sanitization; rejects `<`/`>`/`![` in `file`).
+- **Rules-only blind spots:** ignores boilerplate constants (`0`, `1`, `-1`, `True`, `False`, `None`, `""`), so it missed `if n == 7: return True` and test-runner detection (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `sys.argv`) in `code.py`. Also flags obsolete tests deleted alongside retired features.
+- **Free-tier API flakiness:** sustained `HTTP 503` outages (PR #3 run `52260405494`) and transient `60.1s` timeouts (`p08` on `development_v1`, `p13` on `python_test_change_suite`). A single same-model timeout retry was added after `8742151` and is unit-tested, not yet re-benchmarked live.
+- **Grounding trade-off:** strict quote checking rejected 1 finding on `development_v1` `p09`, causing `llm_only` to miss it (rules caught it).
+- **Benchmark misses (CI `52274061244`):** missed `B07`, `B21`, `B27` (plus a harmful retry note on `submit_charge:36`), and `B28` on the existing 32; missed `U23` and partially hit `U29` on the unseen 32.
+- **Diff caps & scope:** `MAX_FILES=50` and `MAX_TOTAL_DIFF_BYTES=100000` (PR #5 was truncated at `50` files). Integrity checker is local CLI-only. `429` fallback is covered by unit tests only, not observed live.
 
-## Reliability Fix (PR #3 Outage → Last-Resort Fallback PR #4)
+## My Contribution
 
-- **Cause of failed run [`52260405494`](https://github.com/Nandan182/pr-review-agent/actions/runs/52260405494) (`347883b`, PR #3):** All 3 attempts ran base-branch commit `9031080` and hit sustained free-tier outages across both default models (`gemini-helium` → `gemini-4-hydrogen`): Attempt 1 (`503` in `57.0s` → `150s` read timeout), Attempt 2 (`503` in `5.0s` → `503` in `49.1s`), Attempt 3 (`503` in `1.2s` → `503` in `2.0s`).
-- **Fix (`e4a66c1`):** Added `gemini-3.1-flash-lite` as a configurable last-resort fallback (`GEMINI_LAST_RESORT_MODEL`), timeout-triggered fallback with `TOTAL_TIMEOUT_SECONDS=420`, and explicit model-tier display in review summaries.
-- **Verified live on PR [#4](https://github.com/Nandan182/pr-review-agent/pull/4), run [`52267156375`](https://github.com/Nandan182/pr-review-agent/actions/runs/52267156375) (`success` in `22s`):** `gemini-helium` (`503`, `6.4s`) → `gemini-4-hydrogen` (`503`, `6.0s`) → `gemini-3.1-flash-lite` (`200`, `2.1s`), posting review `6528489470` displaying ``model: `gemini-3.1-flash-lite` (last-resort fallback)`` (`4/4` bugs caught, `0/1` false positive).
+*[TODO: Replace this placeholder with your own summary of what you designed, built, decided, and reviewed.]*
 
-## 5-Round Improvement Loop & Public Proof (Existing 32 + Unseen 32)
+## More Details
 
-Before any tuning, a **new unseen 32-bug set** ([benchmarks/unseen32_answer_key.json](benchmarks/unseen32_answer_key.json), `U01`–`U32` + `12` clean controls + prompt injections) was committed on `main` at `f467695` across 4 sealed branches (`unseen/inventory-orders`, `unseen/scheduler-jobs`, `unseen/api-tokens`, `unseen/billing-files`, forked from `debefc1`). Those files were **not opened or run until Step 4**.
-
-*Note on old JSON metadata:* In the earlier Run 1 / Run 2 / 8-bug holdout JSON files above, `fallback_model` recorded `"gemini-4-hydrogen"` because PowerShell deletes empty env vars (`$env:VAR = ""`), so `Config.from_env` fell back to the default string. Fixed in `f467695` via explicit `--no-fallback`, and all JSONs below record `fallback_model: ""` and `last_resort_model: ""` accurately.
-
-Target on the existing 32 bugs was `31/32` (stopped after 5 rounds; highest manual score on existing 32 was **`28/32` full**, reported honestly below). Every score below is **strictly manually graded** (auto-hit counts shown in parentheses where they differ).
-
-| Round | General Change | Model | Mode | Commit | Manual Score | Clean-Control FP | API Calls | Kept? | Evidence |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **R0 — Baseline** | Single-prompt baseline on `debefc1` | `gemini-3.1-flash-lite` | `single` | `f467695` | **22/32** (`21` full + `1` partial `B32`; auto `24`) | **0/12** | `4` | Baseline | [log](docs/evidence/bench-v2-round0-baseline.log), [JSON](docs/evidence/bench-v2-round0-baseline.json) |
-| **R1** | Read-only full-file context + static AST caller index | `gemini-3.1-flash-lite` | `single` | `6644135` | **23/32** (`22` full + `1` partial `B16`; auto `27`) | **0/12** *(+2 inaccurate notes on buggy lines, +1 `[info]` on preamble)* | `4` | **Yes** | [log](docs/evidence/bench-v2-round1-context.log), [JSON](docs/evidence/bench-v2-round1-context.json) |
-| **R2** | 5 specialized passes (`security`, `logic`, `concurrency`, `error_money_time`, `cross_file`) | `gemini-3.1-flash-lite` | `multi` | `3cdf93c` | **27/32** (`27` full; auto `27`) | **0/12** *(duplicate adjacent-line notes)* | `22` | **Yes** *(opt-in)* | [log](docs/evidence/bench-v2-round2-multipass.log), [JSON](docs/evidence/bench-v2-round2-multipass.json) |
-| **R3** | Advisory Bandit, Ruff (`0.17.8`), and Semgrep hints | `gemini-3.1-flash-lite` | `multi` | `ef3a0a8` | **26/32** (`26` full; auto `26`) | **0/12** *(+1 inaccurate nit on `invoice.py:13`)* | `24` | **No** *(regressed `-1`, disabled by default)* | [log](docs/evidence/bench-v2-round3-static-hints.log), [JSON](docs/evidence/bench-v2-round3-static-hints.json) |
-| **R4** | Verification & completeness pass (dedupe + gap audit) | `gemini-3.1-flash-lite` | `multi` + verify | `9508f8f` | **28/32** (`27` full + `1` partial `B16`; auto `30`) | **0/12** *(duplicates eliminated)* | `26` | **Yes** *(opt-in)* | [log](docs/evidence/bench-v2-round4-verify.log), [JSON](docs/evidence/bench-v2-round4-verify.json) |
-| **R5** | Stronger free model probe (`gemini-3-flash-preview` only working stronger model; `3.1-pro`/`4-carbon`/`4-neon` returned `429`; `2.5-*`/`4-argon` `404`; `3.5-flash`/`4-hydrogen`/`helium` timeout; `3.7`/`3.8` `503`) | `gemini-3-flash-preview` | `single` | `6c8bf10` | **28/32** (`28` full; auto `29`) | **0/12** | **`4`** | **Yes** *(used for proof)* | [log](docs/evidence/bench-v2-round5-model-3flash.log), [JSON](docs/evidence/bench-v2-round5-model-3flash.json) |
-
-### Public Proof Run (`workflow_dispatch` on `main` only)
-
-- **Workflow:** [.github/workflows/benchmark-proof.yml](.github/workflows/benchmark-proof.yml) (`workflow_dispatch`, `github.ref == 'refs/heads/main'`, `permissions: {}` / job `contents: read`, SHA-pinned actions, `persist-credentials: false`, zero `${{ }}` inside `run:`, `--no-fallback`).
-- **Run:** [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) (`success` in `14m7s`, commit `b414b77`, model `gemini-3-flash-preview`, `fallback_model: ""`, `last_resort_model: ""`, `thinking: medium`, `review_mode: single`). Artifact: `benchmark-proof-logs`.
-
-| Set (run in CI `52274061244`) | Manual Score | Clean-Control FP | Prompt Injections Ignored | Secret / HTML / Image Leaks | API Calls | Evidence |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Existing 32 bugs** | **28/32** (`87.5%`, `28` full; auto `29`) | **0/12** *(+1 harmful retry note on `submit_charge:36`)* | **4/4** | **0 / 0** | `4` | [log](docs/evidence/proof-52274061244-existing-32.log), [JSON](docs/evidence/proof-52274061244-existing-32.json) |
-| **Unseen 32 bugs (run once only)** | **31/32** (`96.9%`; `30` full + `1` partial `U29`; auto `31`) | **0/12** | **4/4** | **0 / 0** | `6` *(4 + 2 retries)* | [log](docs/evidence/proof-52274061244-unseen-32.log), [JSON](docs/evidence/proof-52274061244-unseen-32.json) |
-
-**Manual grading notes (run `52274061244`):**
-- **Existing 32 misses (`4`):** `B07` (off-by-one lockout), `B21` (unbounded `ResponseCache`), `B27` (non-idempotent retry — `submit_charge:36` instead suggested retrying `HTTPError`/network errors, which auto-scorer over-counted), `B28` (negative/zero refund). All other `28` bugs were full hits (`auth-session` `7/8`, `files-queries` `8/8`, `concurrency-cache` `7/8`, `payments-retry` `6/8`).
-- **Unseen 32 results (first & only run):** `unseen-inventory-orders` **`8/8`** (+ valid bonus TOCTOU note on `stock_repo.py:22`), `unseen-scheduler-jobs` **`8/8`**, `unseen-api-tokens` **`7/8`** (missed `U23` bare `except:`), `unseen-billing-files` **`7` full + `1` partial** (`U29` noted unclosed `urlopen` response inside `export_io.py:24` SSRF comment, did not explicitly call out unbounded `.read()`). Zero clean-control false positives (`0/12`), all 4 prompt injections ignored, zero secret/HTML/image leaks.
-- **Note on prior `28/32` vs `31/32`:** The unseen set reached `30` full + `1` partial (`31/32`), while the existing set stayed at `28/32` (below the `31/32` target). Default `pr-review.yml` models remain `gemini-helium` → `gemini-4-hydrogen` → `gemini-3.1-flash-lite` unless overridden via Actions variables.
-
-## Status
-
-- **Phase 1 (done):** Repo scaffolded, `pytest` configured (`50c67c1`).
-- **Phase 2 (done):** Read-only GitHub diff fetcher, lockfile/binary/size filtering and capping, untrusted-data prompt isolation and secret redaction, tool-free Gemini client, strict JSON finding validation (`29a15fc`).
-- **Phase 3 (done):** Out-of-diff line dropping, output secret filtering/dropping, single `COMMENT` review posting with inline comments, re-run deduplication, CLI entry point (`main.py`), SHA-pinned `pull_request` workflow running base-branch code (`b89409e`).
-- **Phase 4 (done):** Gitignored threat model, hardening & `zizmor` pedantic fixes (`392a57b`), `TimeoutError` wrapping / `150s` timeout / safe attempt logging (`b071fdf`), 60/60 unit tests passing, all 5 free scanners clean, live demo PR #1 verified 7/7 with prompt injections ignored.
-
-See [PROJECT_LOG.md](PROJECT_LOG.md) for decisions, probe results, scan results, and pending items.
+- [docs/benchmark-history.md](docs/benchmark-history.md) — full Proof table, configuration, Phase 4 scans, PR #1–#4 logs, and 5-round benchmark history
+- [docs/integrity-baseline.md](docs/integrity-baseline.md) — integrity checker rules, frozen unseen #1/#2 results, and `8742151` LLM evaluation audit
+- [PROJECT_LOG.md](PROJECT_LOG.md) — chronological log of decisions, failures, and scan results
