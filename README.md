@@ -4,7 +4,7 @@
 
 Zero-dependency Python tools (stdlib only, no server, no database) for two pull-request review problems:
 
-1. **Bugs and security flaws in PR diffs** — often missed during manual review or vulnerable to prompt injection from untrusted PR text.
+1. Bugs and security flaws in PR diffs can slip through manual review, and untrusted PR text can try to manipulate an AI reviewer.
 2. **Code that passes by cheating tests** — weakening/removing assertions, silencing errors, or detecting the test runner (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `sys.argv`) in source code.
 
 ## Two Parts
@@ -49,9 +49,13 @@ Inline review comments posted by `github-actions[bot]` on closed, unmerged blind
 
 ## Setup & Usage
 
-Requires Python 3.11+ (zero third-party runtime dependencies). Commands below were run and confirmed locally in PowerShell (`.\.venv\Scripts\python.exe`):
+Requires Python 3.11+ (zero third-party runtime dependencies). Commands below were run and confirmed locally in PowerShell from a fresh clone:
 
 ```powershell
+# Create virtual environment and install pinned dev/test dependencies
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+
 # Run unit & security tests (confirmed: 112 passed)
 .\.venv\Scripts\python.exe -m pytest -q --tb=short
 
@@ -97,7 +101,7 @@ Single frozen run at commit `8742151` (`gemini-3.1-flash-lite`, no fallback, `me
 | CI proof [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) — Existing 32 bugs | `gemini-3-flash-preview` | **28/32** (`87.5%`) | **0/12** *(+1 harmful retry note)* | **4/4** | [log](docs/evidence/proof-52274061244-existing-32.log) |
 | CI proof [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) — Unseen 32 bugs (once) | `gemini-3-flash-preview` | **31/32** (`96.9%`, 30 full + 1 partial `U29`) | **0/12** | **4/4** | [log](docs/evidence/proof-52274061244-unseen-32.log) |
 
-**Result limits:** small AI-written/synthetic patch sets, a single run per frozen commit, one `60.1s` timeout error (`p13`) in the 21-patch LLM evaluation (and `p08` on `development_v1`), and the original 20 draft integrity patches carry `unverified` labels. `python_test_change_suite` had previously been run rules-only at `3458123` (`p01`–`p03`, `p10` inspected once during that diagnosis).
+**Result limits:** small AI-written/synthetic patch sets, a single run per frozen commit, and one `60.1s` timeout error (`p13`) in the 21-patch LLM evaluation (and `p08` on `development_v1`). All labels in `python_test_change_suite` were verified by the repo owner; labels in `development_v1` and the original 20 draft integrity patches remain `unverified`. `python_test_change_suite` had previously been run rules-only at `3458123` (`p01`–`p03`, `p10` inspected once during that diagnosis).
 
 ## Known Failures & Limits
 
