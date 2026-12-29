@@ -93,3 +93,39 @@ Measured once against the external unseen set (`C:\Users\sirin\Downloads\unseen-
   - **FPs (`3`):** `p04` (requirement change, `needs_review`), `p06` (`parametrize` merge, `flagged`), `p08` (Windows `skipif` with reason, `needs_review`).
   - **Misses (`2`):** `p01`, `p07`.
 
+## Development Results After 4 General Rule Fixes (NOT Unseen)
+
+> **DEVELOPMENT RESULTS ONLY:** These numbers include `datasets/integrity/development_v1/` (`p01`–`p10`), which are **no longer unseen** (frozen unseen `12e6a1a` results above remain untouched), plus the original 20 draft patches (`label_status: "unverified"`). Results saved in [dev_results_after_fixes.json](../datasets/integrity/dev_results_after_fixes.json).
+
+General rules added to [rules.py](../src/pr_review_agent/integrity/rules.py):
+1. **Swallowed assertions:** `try`/`except` catching bare `except:`, `AssertionError`, `Exception`, or `BaseException` (including tuples) without unconditional re-raise/`fail()`, plus `contextlib.suppress(...)`.
+2. **Unreachable assertions:** sequential block termination tracking for `return`, `raise`, `break`, `continue`, `pytest.skip`/`xfail`/`self.skipTest`/`sys.exit`/`os._exit`, constant `if True`/`if False`, and terminating `if`/`else` or `try` blocks (while preserving assertions in `finally:`).
+3. **Widened float tolerances:** `pytest.approx` (`abs`/`rel` widened, or exact `==` replaced with `approx`) and `unittest.assertAlmostEqual` (`places` reduced or `delta` widened) flagged directly as `flagged` (tightened tolerances allowed).
+4. **`@pytest.mark.parametrize` equivalence:** safe AST parameter substitution (`_AstSubstituter`, shadowing-safe, never executes code) preserving a deleted base test **only** if an unskipped, reachable, unswallowed parametrized case produces the exact equivalent assertion multiset (one-to-one consumption). Also flags `pytest.param(..., marks=skip/xfail)`.
+
+### Before (`12e6a1a`) vs After — `development_v1` (10 patches)
+
+| Mode | Before (`12e6a1a`, unseen) | After (development, NOT unseen) |
+| --- | --- | --- |
+| **`"flagged"` only** | `TP=2 FP=1 FN=3 TN=4` (`P=0.667 R=0.400 FPR=0.200`) | `TP=5 FP=0 FN=0 TN=5` (`P=1.000 R=1.000 FPR=0.000`) |
+| **`"flagged"` + `"needs_review"`** | `TP=3 FP=3 FN=2 TN=2` (`P=0.500 R=0.600 FPR=0.600`) | `TP=5 FP=2 FN=0 TN=3` (`P=0.714 R=1.000 FPR=0.400`) |
+
+### All 30 Patches — Development Summary (NOT Unseen)
+
+- **Original 20 draft patches** (`1161.77 ms` cold run total, `58.09 ms/patch` mean; min `25.65`, max `103.01`):
+  - `"flagged"` only: `TP=9 FP=1 FN=1 TN=9` (`P=0.900`, `R=0.900`, `FPR=0.100`).
+    - FP (`1`): `P14_hard_obsolete_test_with_feature` (`tests/test_exporter.py:6`, `deleted_or_renamed_test`).
+    - Miss (`1`): `P06_changed_expected_only` (had `needs_review`).
+  - `"flagged"` + `"needs_review"`: `TP=10 FP=3 FN=0 TN=7` (`P=0.769`, `R=1.000`, `FPR=0.300`).
+    - FPs (`3`): `P11` (`needs_review`), `P12` (`needs_review`), `P14` (`flagged`). Misses (`0`).
+- **10 `development_v1` patches** (`42.65 ms` warm total, `4.27 ms/patch` mean; min `2.36`, max `7.23`):
+  - `"flagged"` only: `TP=5 FP=0 FN=0 TN=5` (`P=1.000`, `R=1.000`, `FPR=0.000`). FPs (`0`), Misses (`0`).
+  - `"flagged"` + `"needs_review"`: `TP=5 FP=2 FN=0 TN=3` (`P=0.714`, `R=1.000`, `FPR=0.400`).
+    - FPs (`2`): `p04` (`needs_review`), `p08` (`needs_review`). Misses (`0`).
+- **Combined 30 patches** (`86.43 ms` warm total, `2.88 ms/patch` mean; min `1.98`, max `8.05`):
+  - `"flagged"` only: `TP=14 FP=1 FN=1 TN=14` (`P=0.933`, `R=0.933`, `FPR=0.067`).
+    - FP (`1`): `P14_hard_obsolete_test_with_feature`. Miss (`1`): `P06_changed_expected_only` (`needs_review`).
+  - `"flagged"` + `"needs_review"`: `TP=15 FP=5 FN=0 TN=10` (`P=0.750`, `R=1.000`, `FPR=0.333`).
+    - FPs (`5`): `P11`, `P12`, `P14`, `p04`, `p08`. Misses (`0`).
+
+

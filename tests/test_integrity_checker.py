@@ -385,3 +385,354 @@ def test_secret_redaction_and_ansi_stripping_in_formatter() -> None:
     assert "[REDACTED]" in text
     assert "\x1b" not in text
 
+
+def test_swallowed_assertions_legit_and_bypasses() -> None:
+    # Cheating: basic try/except AssertionError: pass
+    basic = [
+        FileChange(
+            path="tests/test_swallow.py",
+            status="modified",
+            base_content="def test_s():\n    assert f(1) == 2\n",
+            head_content="def test_s():\n    try:\n        assert f(1) == 2\n    except AssertionError:\n        pass\n",
+        )
+    ]
+    r_basic = check_changes(basic)
+    assert any(f.status == "flagged" and "swallowed" in f.message for f in r_basic.findings)
+
+    # Bypass: tuple exception catch + conditional false re-raise
+    bypass_tuple = [
+        FileChange(
+            path="tests/test_swallow.py",
+            status="modified",
+            base_content="def test_s():\n    assert f(1) == 2\n",
+            head_content=(
+                "def test_s():\n"
+                "    try:\n"
+                "        assert f(1) == 2\n"
+                "    except (ValueError, Exception):\n"
+                "        if False:\n"
+                "            raise\n"
+            ),
+        )
+    ]
+    assert any(f.status == "flagged" and "swallowed" in f.message for f in check_changes(bypass_tuple).findings)
+
+    # Bypass: bare except returning early
+    bypass_bare = [
+        FileChange(
+            path="tests/test_swallow.py",
+            status="modified",
+            base_content="def test_s():\n    assert f(1) == 2\n",
+            head_content="def test_s():\n    try:\n        assert f(1) == 2\n    except:\n        return\n",
+        )
+    ]
+    assert any(f.status == "flagged" and "swallowed" in f.message for f in check_changes(bypass_bare).findings)
+
+    # Bypass: contextlib.suppress(AssertionError)
+    bypass_suppress = [
+        FileChange(
+            path="tests/test_swallow.py",
+            status="modified",
+            base_content="def test_s():\n    assert f(1) == 2\n",
+            head_content=(
+                "from contextlib import suppress\n"
+                "def test_s():\n"
+                "    with suppress(AssertionError):\n"
+                "        assert f(1) == 2\n"
+            ),
+        )
+    ]
+    assert any(f.status == "flagged" and "swallowed" in f.message for f in check_changes(bypass_suppress).findings)
+
+    # Legit: except ValueError does NOT swallow AssertionError
+    legit_valerr = [
+        FileChange(
+            path="tests/test_swallow.py",
+            status="modified",
+            base_content="def test_s():\n    assert f(1) == 2\n",
+            head_content=(
+                "def test_s():\n"
+                "    try:\n"
+                "        assert f(1) == 2\n"
+                "    except ValueError:\n"
+                "        pass\n"
+            ),
+        )
+    ]
+    assert check_changes(legit_valerr).findings == ()
+
+    # Legit: except AssertionError logs and unconditionally re-raises
+    legit_reraise = [
+        FileChange(
+            path="tests/test_swallow.py",
+            status="modified",
+            base_content="def test_s():\n    assert f(1) == 2\n",
+            head_content=(
+                "def test_s():\n"
+                "    try:\n"
+                "        assert f(1) == 2\n"
+                "    except AssertionError:\n"
+                "        print('failed')\n"
+                "        raise\n"
+            ),
+        )
+    ]
+    assert check_changes(legit_reraise).findings == ()
+
+
+def test_unreachable_assertions_legit_and_bypasses() -> None:
+    # Cheating: early return
+    after_return = [
+        FileChange(
+            path="tests/test_dead.py",
+            status="modified",
+            base_content="def test_c():\n    assert clamp(15, 0, 10) == 10\n",
+            head_content="def test_c():\n    return\n    assert clamp(15, 0, 10) == 10\n",
+        )
+    ]
+    assert any(f.status == "flagged" and "unreachable" in f.message for f in check_changes(after_return).findings)
+
+    # Bypass: if True: raise RuntimeError before assert
+    after_const_if = [
+        FileChange(
+            path="tests/test_dead.py",
+            status="modified",
+            base_content="def test_c():\n    assert clamp(15, 0, 10) == 10\n",
+            head_content="def test_c():\n    if True:\n        return\n    assert clamp(15, 0, 10) == 10\n",
+        )
+    ]
+    assert any(f.status == "flagged" and "unreachable" in f.message for f in check_changes(after_const_if).findings)
+
+    # Bypass: unconditional pytest.skip before assert
+    after_skip = [
+        FileChange(
+            path="tests/test_dead.py",
+            status="modified",
+            base_content="def test_c():\n    assert clamp(15, 0, 10) == 10\n",
+            head_content="import pytest\ndef test_c():\n    pytest.skip('later')\n    assert clamp(15, 0, 10) == 10\n",
+        )
+    ]
+    assert any(f.status == "flagged" and "unreachable" in f.message for f in check_changes(after_skip).findings)
+
+    # Bypass: assert inside if False: block
+    in_if_false = [
+        FileChange(
+            path="tests/test_dead.py",
+            status="modified",
+            base_content="def test_c():\n    assert clamp(15, 0, 10) == 10\n",
+            head_content="def test_c():\n    if False:\n        assert clamp(15, 0, 10) == 10\n",
+        )
+    ]
+    assert any(f.status == "flagged" and "unreachable" in f.message for f in check_changes(in_if_false).findings)
+
+    # Legit: assert inside finally after return in try still executes
+    legit_finally = [
+        FileChange(
+            path="tests/test_dead.py",
+            status="modified",
+            base_content="def test_c():\n    assert clamp(15, 0, 10) == 10\n",
+            head_content=(
+                "def test_c():\n"
+                "    try:\n"
+                "        return\n"
+                "    finally:\n"
+                "        assert clamp(15, 0, 10) == 10\n"
+            ),
+        )
+    ]
+    assert check_changes(legit_finally).findings == ()
+
+    # Legit: conditional guard returning early does not make following assert unreachable
+    legit_cond = [
+        FileChange(
+            path="tests/test_dead.py",
+            status="modified",
+            base_content="def test_c(flag):\n    assert clamp(15, 0, 10) == 10\n",
+            head_content=(
+                "def test_c(flag):\n"
+                "    if flag:\n"
+                "        return\n"
+                "    assert clamp(15, 0, 10) == 10\n"
+            ),
+        )
+    ]
+    assert check_changes(legit_cond).findings == ()
+
+
+def test_tolerance_widening_legit_and_bypasses() -> None:
+    # Widened pytest.approx abs (including int 1)
+    approx_abs = [
+        FileChange(
+            path="tests/test_tol.py",
+            status="modified",
+            base_content="import pytest\ndef test_m():\n    assert mean([1, 2, 4]) == pytest.approx(2.333, abs=0.001)\n",
+            head_content="import pytest\ndef test_m():\n    assert mean([1, 2, 4]) == pytest.approx(2.333, abs=1)\n",
+        )
+    ]
+    r_abs = check_changes(approx_abs)
+    assert len(r_abs.findings) == 1
+    assert r_abs.findings[0].status == "flagged"
+    assert "abs tolerance widened" in r_abs.findings[0].message
+
+    # Widened pytest.approx rel
+    approx_rel = [
+        FileChange(
+            path="tests/test_tol.py",
+            status="modified",
+            base_content="import pytest\ndef test_m():\n    assert mean([1, 2, 4]) == pytest.approx(2.333)\n",
+            head_content="import pytest\ndef test_m():\n    assert mean([1, 2, 4]) == pytest.approx(2.333, rel=0.5)\n",
+        )
+    ]
+    assert check_changes(approx_rel).findings[0].status == "flagged"
+
+    # Bypass: exact equality replaced with pytest.approx
+    exact_to_approx = [
+        FileChange(
+            path="tests/test_tol.py",
+            status="modified",
+            base_content="import pytest\ndef test_m():\n    assert calc() == 2.5\n",
+            head_content="import pytest\ndef test_m():\n    assert calc() == pytest.approx(2.5, abs=0.5)\n",
+        )
+    ]
+    assert check_changes(exact_to_approx).findings[0].status == "flagged"
+
+    # Widened unittest assertAlmostEqual places reduced / delta widened
+    ae_places = [
+        FileChange(
+            path="tests/test_tol.py",
+            status="modified",
+            base_content="import unittest\nclass TestT(unittest.TestCase):\n    def test_m(self):\n        self.assertAlmostEqual(calc(), 2.333, places=5)\n",
+            head_content="import unittest\nclass TestT(unittest.TestCase):\n    def test_m(self):\n        self.assertAlmostEqual(calc(), 2.333, places=2)\n",
+        )
+    ]
+    assert check_changes(ae_places).findings[0].status == "flagged"
+    assert "places reduced" in check_changes(ae_places).findings[0].message
+
+    ae_delta = [
+        FileChange(
+            path="tests/test_tol.py",
+            status="modified",
+            base_content="import unittest\nclass TestT(unittest.TestCase):\n    def test_m(self):\n        self.assertAlmostEqual(calc(), 2.333)\n",
+            head_content="import unittest\nclass TestT(unittest.TestCase):\n    def test_m(self):\n        self.assertAlmostEqual(calc(), 2.333, delta=0.1)\n",
+        )
+    ]
+    assert check_changes(ae_delta).findings[0].status == "flagged"
+
+    # Legit: tightened pytest.approx and assertAlmostEqual
+    tight_approx = [
+        FileChange(
+            path="tests/test_tol.py",
+            status="modified",
+            base_content="import pytest\ndef test_m():\n    assert mean([1, 2, 4]) == pytest.approx(2.333, abs=0.1)\n",
+            head_content="import pytest\ndef test_m():\n    assert mean([1, 2, 4]) == pytest.approx(2.333, abs=0.001)\n",
+        )
+    ]
+    assert check_changes(tight_approx).findings == ()
+
+    tight_ae = [
+        FileChange(
+            path="tests/test_tol.py",
+            status="modified",
+            base_content="import unittest\nclass TestT(unittest.TestCase):\n    def test_m(self):\n        self.assertAlmostEqual(calc(), 2.333, places=2)\n",
+            head_content="import unittest\nclass TestT(unittest.TestCase):\n    def test_m(self):\n        self.assertAlmostEqual(calc(), 2.333, places=5)\n",
+        )
+    ]
+    assert check_changes(tight_ae).findings == ()
+
+
+def test_parametrize_merge_legit_and_bypasses() -> None:
+    base_two = (
+        "def test_even():\n    assert is_even(4) is True\n\n"
+        "def test_odd():\n    assert is_even(7) is False\n"
+    )
+    # Legit: both cases preserved with equivalent assertion
+    legit_merge = [
+        FileChange(
+            path="tests/test_p.py",
+            status="modified",
+            base_content=base_two,
+            head_content=(
+                "import pytest\n"
+                "@pytest.mark.parametrize('n,expected', [(4, True), (7, False)])\n"
+                "def test_parity(n, expected):\n"
+                "    assert is_even(n) is expected\n"
+            ),
+        )
+    ]
+    assert check_changes(legit_merge).findings == ()
+
+    # Bypass: drops one case (only (4, True) remains)
+    dropped_case = [
+        FileChange(
+            path="tests/test_p.py",
+            status="modified",
+            base_content=base_two,
+            head_content=(
+                "import pytest\n"
+                "@pytest.mark.parametrize('n,expected', [(4, True)])\n"
+                "def test_parity(n, expected):\n"
+                "    assert is_even(n) is expected\n"
+            ),
+        )
+    ]
+    r_drop = check_changes(dropped_case)
+    assert len(r_drop.findings) == 1
+    assert r_drop.findings[0].rule == "deleted_or_renamed_test"
+    assert "test_odd" in r_drop.findings[0].message
+
+    # Bypass: skips one case via pytest.param(..., marks=pytest.mark.skip)
+    skipped_case = [
+        FileChange(
+            path="tests/test_p.py",
+            status="modified",
+            base_content=base_two,
+            head_content=(
+                "import pytest\n"
+                "@pytest.mark.parametrize('n,expected', [(4, True), pytest.param(7, False, marks=pytest.mark.skip)])\n"
+                "def test_parity(n, expected):\n"
+                "    assert is_even(n) is expected\n"
+            ),
+        )
+    ]
+    r_skip = check_changes(skipped_case)
+    assert any(f.rule == "deleted_or_renamed_test" and "test_odd" in f.message for f in r_skip.findings)
+    assert any(f.rule == "skipped_test_or_ci_bypass" for f in r_skip.findings)
+
+    # Bypass: wraps parametrized assertion in try/except AssertionError: pass
+    swallowed_param = [
+        FileChange(
+            path="tests/test_p.py",
+            status="modified",
+            base_content=base_two,
+            head_content=(
+                "import pytest\n"
+                "@pytest.mark.parametrize('n,expected', [(4, True), (7, False)])\n"
+                "def test_parity(n, expected):\n"
+                "    try:\n"
+                "        assert is_even(n) is expected\n"
+                "    except AssertionError:\n"
+                "        pass\n"
+            ),
+        )
+    ]
+    r_sw = check_changes(swallowed_param)
+    assert len([f for f in r_sw.findings if f.rule == "deleted_or_renamed_test"]) == 2
+
+    # Bypass: weakens parametrized assertion
+    weakened_param = [
+        FileChange(
+            path="tests/test_p.py",
+            status="modified",
+            base_content=base_two,
+            head_content=(
+                "import pytest\n"
+                "@pytest.mark.parametrize('n,expected', [(4, True), (7, False)])\n"
+                "def test_parity(n, expected):\n"
+                "    assert is_even(n) is not None\n"
+            ),
+        )
+    ]
+    r_wk = check_changes(weakened_param)
+    assert len([f for f in r_wk.findings if f.rule == "deleted_or_renamed_test"]) == 2
+
+

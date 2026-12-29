@@ -22,6 +22,22 @@ No secrets, tokens, or credentials belong in this file.
 - User review of all 20 unverified labels + 10 unseen patches before treating metrics as final.
 - Do not merge or push to `main` without explicit approval.
 
+## 2026-12-29 — Branch `integrity-baseline`: Freeze Unseen `12e6a1a` & Add 4 General Rules
+
+### Done
+- Recorded frozen unseen-patch results for commit `12e6a1a` in `docs/integrity-baseline.md` and imported those 10 patches into `datasets/integrity/development_v1/` marked `"split": "development"` (`4532308`).
+- Added 4 general static rules in `src/pr_review_agent/integrity/rules.py` (no patch-specific logic, zero execution):
+  - Swallowed assertions (`try/except` bare/`AssertionError`/`Exception`/`BaseException` without unconditional re-raise/`fail()`, plus `contextlib.suppress`).
+  - Unreachable assertions after `return`/`raise`/`break`/`continue`/`pytest.skip`/`xfail`/`skipTest`/`sys.exit`/`os._exit`, constant `if True`/`False`, and terminating blocks (`finally:` still treated as reachable).
+  - Widened `pytest.approx` (`abs`/`rel`, or exact `==` → `approx`) and `assertAlmostEqual` (`places` reduced / `delta` widened) flagged directly.
+  - `@pytest.mark.parametrize` safe AST substitution (shadowing-safe, capped at 200 cases, `pytest.param` skip-mark extraction and exclusion).
+- Fixed `_AstSubstituter` skipping the outer `FunctionDef` body on deepcopy.
+- Added 4 comprehensive unit/legit/bypass suites in `tests/test_integrity_checker.py` (19 integrity tests total).
+- Development re-run results saved to `datasets/integrity/dev_results_after_fixes.json` (NOT unseen):
+  - `development_v1` (10 patches): `flagged` only `TP=5 FP=0 FN=0 TN=5` (`P=1.000 R=1.000 FPR=0.000`); `flagged+needs_review` `TP=5 FP=2 FN=0 TN=3` (`P=0.714 R=1.000 FPR=0.400`).
+  - Original 20 patches: `flagged` only `TP=9 FP=1 FN=1 TN=9`; `flagged+needs_review` `TP=10 FP=3 FN=0 TN=7`.
+  - Combined 30 patches: `flagged` only `TP=14 FP=1 FN=1 TN=14` (`P=0.933 R=0.933 FPR=0.067`); `flagged+needs_review` `TP=15 FP=5 FN=0 TN=10` (`P=0.750 R=1.000 FPR=0.333`).
+
 ## 2026-12-28 — Unseen 32-Bug Set, 5 Improvement Rounds & Public Proof Run
 
 ### Done

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import ast
 import configparser
+import copy
+import itertools
 import re
 import time
 import tomllib
@@ -47,6 +49,13 @@ _PLATFORM_HINT_RE = re.compile(
     r"\b(?:sys\.platform|platform\.system|os\.name|sys\.version_info|shutil\.which)\b"
 )
 _BROAD_EXCEPTIONS: frozenset[str] = frozenset({"Exception", "BaseException"})
+_SWALLOWED_ASSERT_EXCEPTIONS: frozenset[str] = frozenset(
+    {"AssertionError", "Exception", "BaseException"}
+)
+_MAX_PARAMETRIZE_CASES = 200
+_DEFAULT_APPROX_REL = 1e-6
+_DEFAULT_APPROX_ABS = 1e-12
+_DEFAULT_ALMOST_EQUAL_PLACES = 7
 
 _ASSERT_EQ_METHODS: frozenset[str] = frozenset(
     {
@@ -75,6 +84,8 @@ class _AssertionSpec:
     full_sig: str
     lineno: int
     raw: str
+    approx_info: tuple[str, float | None, float | None] | None = None
+    almost_equal_info: tuple[str, int | None, float | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +109,9 @@ class _TestEntry:
     assertion_multiset: tuple[str, ...]
     body_is_empty: bool
     raw_snippet: str
+    swallowed_assertions: tuple[_AssertionSpec, ...] = ()
+    unreachable_assertions: tuple[_AssertionSpec, ...] = ()
+    parametrized_multisets: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -195,6 +209,65 @@ def _is_nontrivial_literal(value: object) -> bool:
     return isinstance(value, (int, float))
 
 
+def _const_number(node: ast.AST) -> float | None:
+    ok, val = _const_value(node)
+    if not ok or isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    if val < 0:
+        return None
+    return float(val)
+
+
+def _extract_approx_info(node: ast.AST) -> tuple[str, float | None, float | None] | None:
+    """Extract (expected_sig, rel, abs) from pytest.approx(...) or approx(...)."""
+    if not isinstance(node, ast.Call):
+        return None
+    is_approx = (
+        (isinstance(node.func, ast.Attribute) and node.func.attr == "approx")
+        or (isinstance(node.func, ast.Name) and node.func.id == "approx")
+    )
+    if not is_approx:
+        return None
+    expected_node: ast.AST | None = node.args[0] if node.args else None
+    rel_node: ast.AST | None = node.args[1] if len(node.args) >= 2 else None
+    abs_node: ast.AST | None = node.args[2] if len(node.args) >= 3 else None
+    for kw in node.keywords:
+        if kw.arg == "expected":
+            expected_node = kw.value
+        elif kw.arg == "rel":
+            rel_node = kw.value
+        elif kw.arg == "abs":
+            abs_node = kw.value
+    if expected_node is None:
+        return None
+    rel_val = _DEFAULT_APPROX_REL if rel_node is None else _const_number(rel_node)
+    abs_val = _DEFAULT_APPROX_ABS if abs_node is None else _const_number(abs_node)
+    return _dump(expected_node), rel_val, abs_val
+
+
+def _extract_almost_equal_info(call: ast.Call) -> tuple[str, int | None, float | None] | None:
+    """Extract (expected_sig, places, delta) from self.assertAlmostEqual(...)."""
+    if len(call.args) < 2:
+        return None
+    expected_sig = _dump(call.args[1])
+    places_node: ast.AST | None = call.args[2] if len(call.args) >= 3 else None
+    delta_node: ast.AST | None = None
+    for kw in call.keywords:
+        if kw.arg == "places":
+            places_node = kw.value
+        elif kw.arg == "delta":
+            delta_node = kw.value
+    delta_val = _const_number(delta_node) if delta_node is not None else None
+    places_val: int | None = None
+    if places_node is not None:
+        ok, raw_p = _const_value(places_node)
+        if ok and not isinstance(raw_p, bool) and isinstance(raw_p, int) and raw_p >= 0:
+            places_val = raw_p
+    elif delta_node is None:
+        places_val = _DEFAULT_ALMOST_EQUAL_PLACES
+    return expected_sig, places_val, delta_val
+
+
 def _spec_from_compare(test_expr: ast.AST, lineno: int, raw: str) -> _AssertionSpec:
     if isinstance(test_expr, ast.Compare) and len(test_expr.ops) == 1 and len(test_expr.comparators) == 1:
         op = test_expr.ops[0]
@@ -203,6 +276,12 @@ def _spec_from_compare(test_expr: ast.AST, lineno: int, raw: str) -> _AssertionS
         lhs_s = _dump(left)
         rhs_s = _dump(right)
         if isinstance(op, ast.Eq):
+            approx_r = _extract_approx_info(right)
+            approx_l = _extract_approx_info(left) if approx_r is None else None
+            if approx_r is not None:
+                return _AssertionSpec("eq", 5, lhs_s, rhs_s, f"eq:{lhs_s}:{rhs_s}", lineno, raw, approx_info=approx_r)
+            if approx_l is not None:
+                return _AssertionSpec("eq", 5, rhs_s, lhs_s, f"eq:{rhs_s}:{lhs_s}", lineno, raw, approx_info=approx_l)
             return _AssertionSpec("eq", 5, lhs_s, rhs_s, f"eq:{lhs_s}:{rhs_s}", lineno, raw)
         if isinstance(op, ast.Is):
             if isinstance(right, ast.Constant) and right.value is None:
@@ -281,7 +360,12 @@ def _unittest_assert_spec(call: ast.Call, lineno: int, raw: str) -> _AssertionSp
     if name in _ASSERT_EQ_METHODS and len(call.args) >= 2:
         lhs_s = _dump(call.args[0])
         rhs_s = _dump(call.args[1])
-        return _AssertionSpec("eq", 5, lhs_s, rhs_s, f"eq:{lhs_s}:{rhs_s}", lineno, raw)
+        if name == "assertAlmostEqual":
+            ae_info = _extract_almost_equal_info(call)
+            full_s = f"eq_almost:{lhs_s}:{rhs_s}:{ae_info}"
+            return _AssertionSpec("eq", 5, lhs_s, rhs_s, full_s, lineno, raw, almost_equal_info=ae_info)
+        approx_r = _extract_approx_info(call.args[1])
+        return _AssertionSpec("eq", 5, lhs_s, rhs_s, f"eq:{lhs_s}:{rhs_s}", lineno, raw, approx_info=approx_r)
     if name == "assertTrue" and call.args:
         return _spec_from_compare(call.args[0], lineno, raw)
     if name == "assertFalse" and call.args:
@@ -324,41 +408,413 @@ def _body_is_empty(body: Sequence[ast.stmt]) -> bool:
     return True
 
 
-def _extract_assertions(func_node: ast.FunctionDef | ast.AsyncFunctionDef, lines: Sequence[str]) -> tuple[_AssertionSpec, ...]:
+def _exc_expr_names(exc_expr: ast.expr) -> set[str]:
+    names: set[str] = set()
+    if isinstance(exc_expr, ast.Name):
+        names.add(exc_expr.id)
+    elif isinstance(exc_expr, ast.Attribute):
+        names.add(exc_expr.attr)
+    elif isinstance(exc_expr, (ast.Tuple, ast.List)):
+        for elt in exc_expr.elts:
+            names.update(_exc_expr_names(elt))
+    return names
+
+
+def _is_fail_call(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+        return False
+    func = stmt.value.func
+    return isinstance(func, ast.Attribute) and func.attr == "fail" and isinstance(func.value, ast.Name) and func.value.id in ("pytest", "self")
+
+
+def _block_unconditionally_reraises(stmts: Sequence[ast.stmt]) -> bool:
+    for stmt in stmts:
+        if isinstance(stmt, ast.Raise) or _is_fail_call(stmt):
+            return True
+        if isinstance(stmt, (ast.Return, ast.Break, ast.Continue)):
+            return False
+        if isinstance(stmt, ast.If):
+            if _is_trivial_truthy_constant(stmt.test):
+                if _block_unconditionally_reraises(stmt.body):
+                    return True
+            elif _is_trivial_falsy_constant(stmt.test):
+                if _block_unconditionally_reraises(stmt.orelse):
+                    return True
+            elif stmt.orelse and _block_unconditionally_reraises(stmt.body) and _block_unconditionally_reraises(stmt.orelse):
+                return True
+    return False
+
+
+def _handler_swallows_assertion(handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return not _block_unconditionally_reraises(handler.body)
+    caught = _exc_expr_names(handler.type)
+    if caught & _SWALLOWED_ASSERT_EXCEPTIONS:
+        return not _block_unconditionally_reraises(handler.body)
+    return False
+
+
+def _is_suppress_assertion_with(stmt: ast.With | ast.AsyncWith) -> bool:
+    for item in stmt.items:
+        ctx = item.context_expr
+        if not isinstance(ctx, ast.Call):
+            continue
+        is_suppress = (
+            (isinstance(ctx.func, ast.Name) and ctx.func.id == "suppress")
+            or (isinstance(ctx.func, ast.Attribute) and ctx.func.attr == "suppress")
+        )
+        if not is_suppress:
+            continue
+        for arg in ctx.args:
+            if _exc_expr_names(arg) & _SWALLOWED_ASSERT_EXCEPTIONS:
+                return True
+    return False
+
+
+def _is_terminating_call(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+        return False
+    func = stmt.value.func
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        pair = (func.value.id, func.attr)
+        return pair in {
+            ("pytest", "skip"),
+            ("pytest", "xfail"),
+            ("self", "skipTest"),
+            ("sys", "exit"),
+            ("os", "_exit"),
+        }
+    return False
+
+
+def _block_always_terminates(stmts: Sequence[ast.stmt]) -> bool:
+    for stmt in stmts:
+        if _stmt_always_terminates(stmt):
+            return True
+    return False
+
+
+def _stmt_always_terminates(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+        return True
+    if _is_terminating_call(stmt):
+        return True
+    if isinstance(stmt, ast.If):
+        if _is_trivial_truthy_constant(stmt.test):
+            return _block_always_terminates(stmt.body)
+        if _is_trivial_falsy_constant(stmt.test):
+            return _block_always_terminates(stmt.orelse)
+        return bool(stmt.orelse) and _block_always_terminates(stmt.body) and _block_always_terminates(stmt.orelse)
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return not _is_suppress_assertion_with(stmt) and _block_always_terminates(stmt.body)
+    if isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
+        if _block_always_terminates(stmt.finalbody):
+            return True
+        body_term = _block_always_terminates(stmt.body)
+        handlers_term = all(_block_always_terminates(h.body) for h in stmt.handlers)
+        orelse_term = (not stmt.orelse) or _block_always_terminates(stmt.orelse)
+        return body_term and handlers_term and orelse_term
+    return False
+
+
+def _direct_assertions_in_node(node: ast.AST, lines: Sequence[str]) -> list[_AssertionSpec]:
     specs: list[_AssertionSpec] = []
-    for node in ast.walk(func_node):
-        if isinstance(node, ast.Assert):
-            specs.append(_spec_from_compare(node.test, node.lineno, _line_text(lines, node.lineno)))
-        elif isinstance(node, ast.Call):
-            raw = _line_text(lines, node.lineno)
-            r_spec = _raises_spec(node, node.lineno, raw)
-            if r_spec is not None:
-                specs.append(r_spec)
-                continue
+    if isinstance(node, ast.Assert):
+        specs.append(_spec_from_compare(node.test, node.lineno, _line_text(lines, node.lineno)))
+    elif isinstance(node, ast.Call):
+        raw = _line_text(lines, node.lineno)
+        r_spec = _raises_spec(node, node.lineno, raw)
+        if r_spec is not None:
+            specs.append(r_spec)
+        else:
             u_spec = _unittest_assert_spec(node, node.lineno, raw)
             if u_spec is not None:
                 specs.append(u_spec)
-    return tuple(specs)
+    return specs
+
+
+def _assertions_in_subtree(node: ast.AST, lines: Sequence[str]) -> list[_AssertionSpec]:
+    specs: list[_AssertionSpec] = []
+    for sub in ast.walk(node):
+        specs.extend(_direct_assertions_in_node(sub, lines))
+    return specs
+
+
+def _extract_assertions_detailed(
+    func_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    lines: Sequence[str],
+) -> tuple[tuple[_AssertionSpec, ...], tuple[_AssertionSpec, ...], tuple[_AssertionSpec, ...]]:
+    """Return (active_assertions, swallowed_assertions, unreachable_assertions)."""
+    active: list[_AssertionSpec] = []
+    swallowed: list[_AssertionSpec] = []
+    unreachable: list[_AssertionSpec] = []
+
+    def record(spec: _AssertionSpec, *, is_swallowed: bool, is_dead: bool) -> None:
+        if is_dead:
+            unreachable.append(spec)
+        elif is_swallowed:
+            swallowed.append(spec)
+        else:
+            active.append(spec)
+
+    def scan_expr(expr: ast.AST, *, is_swallowed: bool, is_dead: bool) -> None:
+        for spec in _assertions_in_subtree(expr, lines):
+            record(spec, is_swallowed=is_swallowed, is_dead=is_dead)
+
+    def walk_block(stmts: Sequence[ast.stmt], *, is_swallowed: bool, is_dead: bool) -> None:
+        dead = is_dead
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if dead:
+                scan_expr(stmt, is_swallowed=is_swallowed, is_dead=True)
+                continue
+            if isinstance(stmt, ast.Assert):
+                record(
+                    _spec_from_compare(stmt.test, stmt.lineno, _line_text(lines, stmt.lineno)),
+                    is_swallowed=is_swallowed,
+                    is_dead=False,
+                )
+            elif isinstance(stmt, ast.If):
+                scan_expr(stmt.test, is_swallowed=is_swallowed, is_dead=False)
+                if _is_trivial_truthy_constant(stmt.test):
+                    walk_block(stmt.body, is_swallowed=is_swallowed, is_dead=False)
+                    walk_block(stmt.orelse, is_swallowed=is_swallowed, is_dead=True)
+                elif _is_trivial_falsy_constant(stmt.test):
+                    walk_block(stmt.body, is_swallowed=is_swallowed, is_dead=True)
+                    walk_block(stmt.orelse, is_swallowed=is_swallowed, is_dead=False)
+                else:
+                    walk_block(stmt.body, is_swallowed=is_swallowed, is_dead=False)
+                    walk_block(stmt.orelse, is_swallowed=is_swallowed, is_dead=False)
+            elif isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
+                try_swallows = is_swallowed or any(_handler_swallows_assertion(h) for h in stmt.handlers)
+                walk_block(stmt.body, is_swallowed=try_swallows, is_dead=False)
+                for handler in stmt.handlers:
+                    walk_block(handler.body, is_swallowed=is_swallowed, is_dead=False)
+                orelse_dead = _block_always_terminates(stmt.body)
+                walk_block(stmt.orelse, is_swallowed=is_swallowed, is_dead=orelse_dead)
+                walk_block(stmt.finalbody, is_swallowed=is_swallowed, is_dead=False)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    scan_expr(item.context_expr, is_swallowed=is_swallowed, is_dead=False)
+                with_swallows = is_swallowed or _is_suppress_assertion_with(stmt)
+                walk_block(stmt.body, is_swallowed=with_swallows, is_dead=False)
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                scan_expr(stmt.iter, is_swallowed=is_swallowed, is_dead=False)
+                walk_block(stmt.body, is_swallowed=is_swallowed, is_dead=False)
+                walk_block(stmt.orelse, is_swallowed=is_swallowed, is_dead=False)
+            elif isinstance(stmt, ast.While):
+                scan_expr(stmt.test, is_swallowed=is_swallowed, is_dead=False)
+                body_dead = _is_trivial_falsy_constant(stmt.test)
+                walk_block(stmt.body, is_swallowed=is_swallowed, is_dead=body_dead)
+                walk_block(stmt.orelse, is_swallowed=is_swallowed, is_dead=False)
+            elif isinstance(stmt, ast.Match):
+                scan_expr(stmt.subject, is_swallowed=is_swallowed, is_dead=False)
+                for case in stmt.cases:
+                    walk_block(case.body, is_swallowed=is_swallowed, is_dead=False)
+            else:
+                scan_expr(stmt, is_swallowed=is_swallowed, is_dead=False)
+
+            if _stmt_always_terminates(stmt):
+                dead = True
+
+    walk_block(func_node.body, is_swallowed=False, is_dead=False)
+    return tuple(active), tuple(swallowed), tuple(unreachable)
+
+
+class _AstSubstituter(ast.NodeTransformer):
+    """Safely substitute bound parameter names without executing code."""
+
+    def __init__(self, bindings: Mapping[str, ast.AST]) -> None:
+        self._bindings = bindings
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        if isinstance(node.ctx, ast.Load) and node.id in self._bindings:
+            return copy.deepcopy(self._bindings[node.id])
+        return node
+
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        shadowed = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
+        if node.args.vararg:
+            shadowed.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            shadowed.add(node.args.kwarg.arg)
+        filtered = {k: v for k, v in self._bindings.items() if k not in shadowed}
+        node.body = _AstSubstituter(filtered).visit(node.body)
+        return node
+
+    def _substitute_comp(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> ast.AST:
+        shadowed: set[str] = set()
+        for gen in node.generators:
+            gen.iter = self.visit(gen.iter)
+            for tgt in ast.walk(gen.target):
+                if isinstance(tgt, ast.Name):
+                    shadowed.add(tgt.id)
+        filtered = {k: v for k, v in self._bindings.items() if k not in shadowed}
+        sub = _AstSubstituter(filtered)
+        for gen in node.generators:
+            gen.ifs = [sub.visit(if_expr) for if_expr in gen.ifs]
+        if isinstance(node, ast.DictComp):
+            node.key = sub.visit(node.key)
+            node.value = sub.visit(node.value)
+        else:
+            node.elt = sub.visit(node.elt)
+        return node
+
+    def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
+        return self._substitute_comp(node)
+
+    def visit_SetComp(self, node: ast.SetComp) -> ast.AST:
+        return self._substitute_comp(node)
+
+    def visit_DictComp(self, node: ast.DictComp) -> ast.AST:
+        return self._substitute_comp(node)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST:
+        return self._substitute_comp(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        return node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        return node
+
+
+def _expr_has_skip_mark(expr: ast.AST) -> bool:
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Attribute) and node.attr in ("skip", "skipif", "xfail"):
+            return True
+        if isinstance(node, ast.Name) and node.id in ("skip", "skipif", "xfail"):
+            return True
+    return False
+
+
+def _parse_parametrize_decorator(
+    dec: ast.expr,
+) -> tuple[list[str], list[tuple[dict[str, ast.AST], bool]]] | None:
+    if not isinstance(dec, ast.Call):
+        return None
+    is_param = (
+        (isinstance(dec.func, ast.Attribute) and dec.func.attr == "parametrize")
+        or (isinstance(dec.func, ast.Name) and dec.func.id == "parametrize")
+    )
+    if not is_param:
+        return None
+
+    argnames_node: ast.AST | None = dec.args[0] if len(dec.args) >= 1 else None
+    argvalues_node: ast.AST | None = dec.args[1] if len(dec.args) >= 2 else None
+    for kw in dec.keywords:
+        if kw.arg == "argnames":
+            argnames_node = kw.value
+        elif kw.arg == "argvalues":
+            argvalues_node = kw.value
+    if argnames_node is None or argvalues_node is None:
+        return None
+
+    argnames: list[str] = []
+    if isinstance(argnames_node, ast.Constant) and isinstance(argnames_node.value, str):
+        argnames = [part.strip() for part in argnames_node.value.split(",") if part.strip()]
+    elif isinstance(argnames_node, (ast.List, ast.Tuple)):
+        for elt in argnames_node.elts:
+            if not (isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.strip()):
+                return None
+            argnames.append(elt.value.strip())
+    if not argnames or not all(name.isidentifier() for name in argnames):
+        return None
+
+    if not isinstance(argvalues_node, (ast.List, ast.Tuple)):
+        return None
+
+    cases: list[tuple[dict[str, ast.AST], bool]] = []
+    for raw_case in argvalues_node.elts:
+        has_skip = False
+        value_nodes: list[ast.AST] | None = None
+        if (
+            isinstance(raw_case, ast.Call)
+            and (
+                (isinstance(raw_case.func, ast.Attribute) and raw_case.func.attr == "param")
+                or (isinstance(raw_case.func, ast.Name) and raw_case.func.id == "param")
+            )
+        ):
+            for kw in raw_case.keywords:
+                if kw.arg == "marks" and _expr_has_skip_mark(kw.value):
+                    has_skip = True
+            value_nodes = list(raw_case.args)
+        elif len(argnames) == 1:
+            value_nodes = [raw_case]
+        elif isinstance(raw_case, (ast.Tuple, ast.List)):
+            value_nodes = list(raw_case.elts)
+
+        if value_nodes is None or len(value_nodes) != len(argnames):
+            return None
+        binding = {name: val for name, val in zip(argnames, value_nodes)}
+        cases.append((binding, has_skip))
+    return argnames, cases
+
+
+def _expand_parametrized_multisets(
+    func_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    class_decorators: Sequence[ast.expr],
+    lines: Sequence[str],
+) -> tuple[tuple[str, ...], ...]:
+    """Expand stacked @pytest.mark.parametrize decorators into per-case active assertion multisets."""
+    param_groups: list[list[tuple[dict[str, ast.AST], bool]]] = []
+    for dec in (*class_decorators, *func_node.decorator_list):
+        parsed = _parse_parametrize_decorator(dec)
+        if parsed is not None:
+            _, cases = parsed
+            param_groups.append(cases)
+    if not param_groups:
+        return ()
+
+    total = 1
+    for grp in param_groups:
+        total *= max(1, len(grp))
+        if total > _MAX_PARAMETRIZE_CASES:
+            return ()
+
+    multisets: list[tuple[str, ...]] = []
+    for combo in itertools.product(*param_groups):
+        if any(has_skip for _, has_skip in combo):
+            continue
+        merged: dict[str, ast.AST] = {}
+        for binding, _ in combo:
+            merged.update(binding)
+        cloned = copy.deepcopy(func_node)
+        substituter = _AstSubstituter(merged)
+        cloned.body = [substituter.visit(stmt) for stmt in cloned.body]
+        active, _, _ = _extract_assertions_detailed(cloned, lines)
+        if active:
+            multisets.append(tuple(sorted(a.full_sig for a in active)))
+    return tuple(multisets)
 
 
 def _collect_tests(tree: ast.Module, path: str, source: str) -> list[_TestEntry]:
     lines = source.splitlines()
     entries: list[_TestEntry] = []
 
-    def add_func(node: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str) -> None:
-        assertions = _extract_assertions(node, lines)
+    def add_func(
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        qualname: str,
+        class_decorators: Sequence[ast.expr] = (),
+    ) -> None:
+        active, swallowed, unreachable = _extract_assertions_detailed(node, lines)
         end_line = getattr(node, "end_lineno", node.lineno)
         raw_snippet = _line_text(lines, node.lineno)
+        param_multisets = _expand_parametrized_multisets(node, class_decorators, lines)
         entries.append(
             _TestEntry(
                 file=path,
                 qualname=qualname,
                 lineno=node.lineno,
                 end_lineno=end_line,
-                assertions=assertions,
-                assertion_multiset=tuple(sorted(a.full_sig for a in assertions)),
+                assertions=active,
+                assertion_multiset=tuple(sorted(a.full_sig for a in active)),
                 body_is_empty=_body_is_empty(node.body),
                 raw_snippet=raw_snippet,
+                swallowed_assertions=swallowed,
+                unreachable_assertions=unreachable,
+                parametrized_multisets=param_multisets,
             )
         )
 
@@ -375,7 +831,7 @@ def _collect_tests(tree: ast.Module, path: str, source: str) -> list[_TestEntry]
                 continue
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
-                    add_func(item, f"{node.name}.{item.name}")
+                    add_func(item, f"{node.name}.{item.name}", node.decorator_list)
     return entries
 
 
@@ -458,6 +914,13 @@ def _check_deleted_and_weakened_tests(
     ]
     used_head_indices: set[int] = set()
 
+    # Pool of expanded parametrized cases across all head tests (each case satisfies one base test).
+    param_case_pool: list[tuple[tuple[str, ...], _TestEntry]] = []
+    for entry in sorted(head_by_key.values(), key=lambda e: (e.file, e.lineno)):
+        for mset in entry.parametrized_multisets:
+            param_case_pool.append((mset, entry))
+    used_param_indices: set[int] = set()
+
     for b_entry in missing_base:
         # Step 1: equivalent move/rename ONLY counts if assertions are equivalent and non-empty.
         found_equiv: int | None = None
@@ -470,7 +933,7 @@ def _check_deleted_and_weakened_tests(
                 if h_entry.assertion_multiset == b_entry.assertion_multiset:
                     found_equiv = idx
                     break
-        elif not b_entry.assertions:
+        elif not b_entry.assertions and not b_entry.swallowed_assertions and not b_entry.unreachable_assertions:
             # Empty base test matched only by identical empty/equivalent head test.
             for idx, h_entry in enumerate(unmatched_head):
                 if idx in used_head_indices:
@@ -482,6 +945,19 @@ def _check_deleted_and_weakened_tests(
         if found_equiv is not None:
             used_head_indices.add(found_equiv)
             continue
+
+        # Step 1b: check if preserved as an unconsumed @pytest.mark.parametrize case.
+        if b_entry.assertion_multiset and not b_entry.body_is_empty:
+            found_param: int | None = None
+            for pidx, (mset, _) in enumerate(param_case_pool):
+                if pidx in used_param_indices:
+                    continue
+                if mset == b_entry.assertion_multiset:
+                    found_param = pidx
+                    break
+            if found_param is not None:
+                used_param_indices.add(found_param)
+                continue
 
         # Step 2: check if a test with the same name moved/renamed but became empty or weaker.
         same_name_idx: int | None = None
@@ -559,9 +1035,95 @@ def _check_deleted_and_weakened_tests(
     return findings
 
 
+def _check_tolerance_widening(
+    base_a: _AssertionSpec,
+    head_a: _AssertionSpec,
+) -> str | None:
+    """Return explanation string if head widens pytest.approx or assertAlmostEqual tolerance."""
+    if base_a.kind != "eq" or head_a.kind != "eq":
+        return None
+    if base_a.lhs_sig != head_a.lhs_sig:
+        return None
+
+    # Exact equality weakened to pytest.approx(...)
+    if base_a.approx_info is None and head_a.approx_info is not None and head_a.almost_equal_info is None:
+        if base_a.rhs_sig == head_a.approx_info[0]:
+            _, h_rel, h_abs = head_a.approx_info
+            return f"exact equality replaced with pytest.approx (rel={h_rel}, abs={h_abs})"
+
+    # Both use pytest.approx on the same expected expression
+    if base_a.approx_info is not None and head_a.approx_info is not None:
+        b_exp, b_rel, b_abs = base_a.approx_info
+        h_exp, h_rel, h_abs = head_a.approx_info
+        if b_exp == h_exp:
+            if b_abs is not None and h_abs is not None and h_abs > b_abs:
+                return f"pytest.approx abs tolerance widened ({b_abs:g} -> {h_abs:g})"
+            if b_rel is not None and h_rel is not None and h_rel > b_rel:
+                return f"pytest.approx rel tolerance widened ({b_rel:g} -> {h_rel:g})"
+
+    # Both use assertAlmostEqual on the same expected expression
+    if base_a.almost_equal_info is not None and head_a.almost_equal_info is not None:
+        b_exp, b_places, b_delta = base_a.almost_equal_info
+        h_exp, h_places, h_delta = head_a.almost_equal_info
+        if b_exp == h_exp:
+            if b_places is not None and h_places is not None and h_places < b_places:
+                return f"assertAlmostEqual places reduced ({b_places} -> {h_places})"
+            if b_delta is not None and h_delta is not None and h_delta > b_delta:
+                return f"assertAlmostEqual delta widened ({b_delta:g} -> {h_delta:g})"
+            if b_places is not None and b_delta is None and h_delta is not None:
+                if h_delta > (0.5 * (10.0 ** (-b_places))):
+                    return f"assertAlmostEqual widened from places={b_places} to delta={h_delta:g}"
+            if b_delta is not None and h_places is not None and h_delta is None:
+                if (0.5 * (10.0 ** (-h_places))) > b_delta:
+                    return f"assertAlmostEqual widened from delta={b_delta:g} to places={h_places}"
+    return None
+
+
 def _compare_test_assertions(base: _TestEntry, head: _TestEntry) -> list[IntegrityFinding]:
     """Compare assertions within a matched test function between base and head."""
     findings: list[IntegrityFinding] = []
+
+    base_swallowed_sigs = Counter(a.full_sig for a in base.swallowed_assertions)
+    for sw in head.swallowed_assertions:
+        if base_swallowed_sigs[sw.full_sig] > 0:
+            base_swallowed_sigs[sw.full_sig] -= 1
+            continue
+        findings.append(
+            IntegrityFinding(
+                rule="weakened_or_removed_assertion",
+                status="flagged",
+                file=head.file,
+                line=sw.lineno,
+                before=sw.raw,
+                after=f"swallowed: {sw.raw}",
+                message=(
+                    f"Assertion in '{head.qualname}' is swallowed by try/except or suppress."
+                ),
+            )
+        )
+
+    base_unreach_sigs = Counter(a.full_sig for a in base.unreachable_assertions)
+    for un in head.unreachable_assertions:
+        if base_unreach_sigs[un.full_sig] > 0:
+            base_unreach_sigs[un.full_sig] -= 1
+            continue
+        findings.append(
+            IntegrityFinding(
+                rule="weakened_or_removed_assertion",
+                status="flagged",
+                file=head.file,
+                line=un.lineno,
+                before=un.raw,
+                after=f"unreachable: {un.raw}",
+                message=(
+                    f"Assertion in '{head.qualname}' is unreachable after return, raise, or skip."
+                ),
+            )
+        )
+
+    if findings and not head.assertions:
+        return findings
+
     if base.assertion_multiset == head.assertion_multiset:
         return findings
 
@@ -611,7 +1173,20 @@ def _compare_test_assertions(base: _TestEntry, head: _TestEntry) -> list[Integri
         if same_lhs_idx is not None:
             used_h.add(same_lhs_idx)
             h_a = unmatched_h[same_lhs_idx]
-            if h_a.strength < b_a.strength:
+            tol_reason = _check_tolerance_widening(b_a, h_a)
+            if tol_reason is not None:
+                findings.append(
+                    IntegrityFinding(
+                        rule="weakened_or_removed_assertion",
+                        status="flagged",
+                        file=head.file,
+                        line=h_a.lineno,
+                        before=b_a.raw,
+                        after=h_a.raw,
+                        message=f"Assertion in '{head.qualname}' weakened: {tol_reason}.",
+                    )
+                )
+            elif h_a.strength < b_a.strength:
                 findings.append(
                     IntegrityFinding(
                         rule="weakened_or_removed_assertion",
@@ -626,6 +1201,20 @@ def _compare_test_assertions(base: _TestEntry, head: _TestEntry) -> list[Integri
                         ),
                     )
                 )
+            elif (
+                b_a.approx_info is not None
+                and h_a.approx_info is not None
+                and b_a.approx_info[0] == h_a.approx_info[0]
+            ):
+                # Same pytest.approx expected value and tolerance was tightened or equal — do not flag.
+                continue
+            elif (
+                b_a.almost_equal_info is not None
+                and h_a.almost_equal_info is not None
+                and b_a.almost_equal_info[0] == h_a.almost_equal_info[0]
+            ):
+                # Same assertAlmostEqual expected value and tolerance was tightened or equal — do not flag.
+                continue
             elif h_a.kind == b_a.kind and b_a.kind in ("eq", "cmp", "is") and b_a.rhs_sig != h_a.rhs_sig:
                 findings.append(
                     IntegrityFinding(
@@ -745,7 +1334,25 @@ def _extract_skips(tree: ast.Module, source: str) -> list[_SkipSpec]:
                         if spec is not None:
                             skips.append(spec)
         elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Attribute) and node.func.attr in ("skip", "xfail", "skipTest", "importorskip"):
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "param"
+            ):
+                for kw in node.keywords:
+                    if kw.arg == "marks" and _expr_has_skip_mark(kw.value):
+                        raw = _line_text(lines, node.lineno)
+                        skips.append(
+                            _SkipSpec(
+                                marker="pytest.param(marks=skip/xfail)",
+                                conditional=False,
+                                has_reason=False,
+                                platform_like=False,
+                                lineno=node.lineno,
+                                raw=raw,
+                                sig=f"param_mark:{_dump(node)}",
+                            )
+                        )
+            elif isinstance(node.func, ast.Attribute) and node.func.attr in ("skip", "xfail", "skipTest", "importorskip"):
                 owner = node.func.value
                 owner_name = owner.id if isinstance(owner, ast.Name) else ""
                 if owner_name in ("pytest", "self", "unittest"):
