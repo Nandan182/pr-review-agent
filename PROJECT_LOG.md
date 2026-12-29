@@ -84,6 +84,12 @@ No secrets, tokens, or credentials belong in this file.
 - Added unit tests covering timeout-then-success (same model, 2 calls, does not hit fallback), double-timeout error (2 calls, still error), `429`/`503` no-retry, and `review()` default no-retry.
 - Left all previously recorded evaluation results untouched.
 
+## 2026-12-29 — Branch `integrity-baseline`: Run `tests.yml` on `pull_request` to `main`
+
+### Done
+- Updated `.github/workflows/tests.yml` to also trigger on `pull_request` to `main` (keeping `push` to `main`, `permissions: {}` / job `contents: read`, SHA-pinned actions, `persist-credentials: false`, zero secrets).
+- Strengthened `test_tests_workflow_is_minimal_and_sha_pinned()` in `tests/test_workflow.py` to assert `push:`, `pull_request:`, no `secrets.`, and no `${{ }}` inside `run:` lines.
+
 ## 2026-12-28 — Unseen 32-Bug Set, 5 Improvement Rounds & Public Proof Run
 
 ### Done
