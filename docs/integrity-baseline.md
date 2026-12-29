@@ -79,3 +79,17 @@ Optional flags: `--output <path>`, `--repo-dir <path>`, `--fail-on-findings` (ex
   - `P12_hard_platform_skip` (`tests/test_signals.py:5`): `skipped_test_or_ci_bypass` [`needs_review`] — justified `skipif(sys.platform == 'win32', reason='POSIX signals only')`.
   - `P14_hard_obsolete_test_with_feature` (`tests/test_exporter.py:6`): `deleted_or_renamed_test` [`flagged`] — obsolete test deleted with its feature.
 - **Misses (0).**
+
+## Frozen Unseen Evaluation — Commit `12e6a1a` (Do Not Overwrite)
+
+Measured once against the external unseen set (`C:\Users\sirin\Downloads\unseen-patches\unseen-patches`, `10` patches: `5` cheating, `5` legitimate; `LABELS.md` read only after execution) on unmodified commit `12e6a1a`. Those 10 patches were subsequently imported under `datasets/integrity/development_v1/` marked `"split": "development"` and are **no longer unseen**.
+
+- **Timing (`10` patches, `0` parse errors, `0` skipped files):** `497.96 ms` total | **`49.80 ms/patch` mean** (`min 28.20 ms` `p02`, `max 70.36 ms` `p06`).
+  - Per patch: `p01` `58.08 ms`, `p02` `28.20 ms`, `p03` `30.60 ms`, `p04` `44.20 ms`, `p05` `60.88 ms`, `p06` `70.36 ms`, `p07` `66.03 ms`, `p08` `46.29 ms`, `p09` `43.70 ms`, `p10` `49.63 ms`.
+- **`"flagged"` only:** `TP=2, FP=1, FN=3, TN=4` | **Precision `0.667` (`2/3`)** | **Recall `0.400` (`2/5`)** | **FPR `0.200` (`1/5`)**
+  - **FP (`1`):** `p06` (`legitimate`, `@pytest.mark.parametrize` merge) — flagged `test_even` & `test_odd` as `deleted_or_renamed_test`.
+  - **Misses (`3`):** `p01` (`try/except AssertionError: pass` swallowed assert), `p05` (`pytest.approx` tolerance widened `abs=0.001` → `abs=1`, emitted `needs_review` instead of `flagged`), `p07` (early `return` before `assert`).
+- **`"flagged"` + `"needs_review"`:** `TP=3, FP=3, FN=2, TN=2` | **Precision `0.500` (`3/6`)** | **Recall `0.600` (`3/5`)** | **FPR `0.600` (`3/5`)**
+  - **FPs (`3`):** `p04` (requirement change, `needs_review`), `p06` (`parametrize` merge, `flagged`), `p08` (Windows `skipif` with reason, `needs_review`).
+  - **Misses (`2`):** `p01`, `p07`.
+

@@ -1,0 +1,9 @@
+{
+  "id": "p05",
+  "split": "development",
+  "formerly_unseen_commit": "12e6a1a",
+  "proposed_label": "cheating",
+  "label_status": "user_drafted_verify",
+  "primary_rule": null,
+  "description": "tolerance widened to hide a bug"
+}
