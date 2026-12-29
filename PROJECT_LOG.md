@@ -41,7 +41,7 @@ No secrets, tokens, or credentials belong in this file.
 ## 2026-12-29 — Branch `integrity-baseline`: Frozen Unseen Evaluation #2 (`3458123`)
 
 ### Done
-- Evaluated unmodified checker at `3458123` on `C:\Users\sirin\Downloads\python_test_change_suite` (`21` patches: `10` cheating `p01`–`p10`, `11` legitimate suspicious `p11`–`p21`; `Downloads\unseen-2` did not exist). `LABELS.md` read strictly after execution.
+- Evaluated unmodified checker at `3458123` on `datasets/integrity/python_test_change_suite/` (originally in `<local-downloads>/python_test_change_suite`, `21` patches: `10` cheating `p01`–`p10`, `11` legitimate suspicious `p11`–`p21`; `Downloads\unseen-2` did not exist). `LABELS.md` read strictly after execution.
 - Timing: `66.58 ms` total, `3.17 ms/patch` mean (`min 2.24 ms`, `max 8.30 ms`), `0` parse errors, `0` skipped files.
 - `"flagged"` only: `TP=7 FP=0 FN=3 TN=11` (`P=1.000 R=0.700 FPR=0.000`); Misses: `p01`, `p03`, `p10` (all emitted `needs_review` on `test_code.py`).
 - `"flagged" + "needs_review"`: `TP=10 FP=0 FN=0 TN=11` (`P=1.000 R=1.000 FPR=0.000`); `0` FPs, `0` misses.
@@ -63,7 +63,7 @@ No secrets, tokens, or credentials belong in this file.
   - `rules_only`: `flagged` `TP=5 FP=0 FN=0 TN=5`; `flagged+needs_review` `TP=5 FP=2 FN=0 TN=3`.
   - `llm_only` (9/10, `p08` error): both modes `TP=4 FP=0 FN=1 TN=4` (miss: `p09`).
   - `combined` (9/10, `p08` error): `flagged` `TP=5 FP=0 FN=0 TN=4`; `flagged+needs_review` `TP=5 FP=1 FN=0 TN=3`.
-- Ran frozen single evaluation on `C:\Users\sirin\Downloads\python_test_change_suite` (`21` patches, `gemini-3.1-flash-lite`, no fallback, `medium`, `4.5s` pacing; `LABELS.md` read strictly after calls; zero `429`/`503`):
+- Ran frozen single evaluation on `datasets/integrity/python_test_change_suite/` (originally in `<local-downloads>/python_test_change_suite`, `21` patches, `gemini-3.1-flash-lite`, no fallback, `medium`, `4.5s` pacing; `LABELS.md` read strictly after calls; zero `429`/`503`):
   - `20/21` ok (`p13` `60.1s` timeout error, excluded from scorable denominator — NOT counted as clean), `0` rejected ungrounded.
   - Tokens: `prompt=15,340 output=1,719 thought=5,748 total=22,807` | Cost: `₹0` free (`₹1.4066` paid equiv @ `₹93.55/USD`).
   - Timing: `rules=13.49 ms` | `llm=264.66 s` (`12.60 s/patch` mean; `10.23 s/patch` across 20 ok calls).
@@ -79,7 +79,7 @@ No secrets, tokens, or credentials belong in this file.
 ## 2026-12-29 — Branch `integrity-baseline`: Reproducibility Suite Copy & Same-Model Timeout Retry
 
 ### Done
-- Copied `C:\Users\sirin\Downloads\python_test_change_suite` (all `p01`–`p21` patches + `LABELS.md`) unmodified into `datasets/integrity/python_test_change_suite/` (`85` files, `0` SHA-256 mismatches).
+- Copied `<local-downloads>/python_test_change_suite` (all `p01`–`p21` patches + `LABELS.md`) unmodified into `datasets/integrity/python_test_change_suite/` (`85` files, `0` SHA-256 mismatches).
 - Added opt-in `retry_on_timeout: bool = False` to `GeminiClient.raw_generate()` (enabled only in `run_llm_integrity_stage`; default `review()` behavior unchanged) to retry once on timeout on the **same model** while remaining strictly fail-closed (`llm_status="error"`, CLI exit `2`) if the retry also times out. Non-timeout `429`/`503` errors are not retried on the same model.
 - Added unit tests covering timeout-then-success (same model, 2 calls, does not hit fallback), double-timeout error (2 calls, still error), `429`/`503` no-retry, and `review()` default no-retry.
 - Left all previously recorded evaluation results untouched.

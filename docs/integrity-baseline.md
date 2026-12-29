@@ -82,7 +82,7 @@ Optional flags: `--output <path>`, `--repo-dir <path>`, `--fail-on-findings` (ex
 
 ## Frozen Unseen Evaluation — Commit `12e6a1a` (Do Not Overwrite)
 
-Measured once against the external unseen set (`C:\Users\sirin\Downloads\unseen-patches\unseen-patches`, `10` patches: `5` cheating, `5` legitimate; `LABELS.md` read only after execution) on unmodified commit `12e6a1a`. Those 10 patches were subsequently imported under `datasets/integrity/development_v1/` marked `"split": "development"` and are **no longer unseen**.
+Measured once against the external unseen set (`<local-downloads>/unseen-patches/unseen-patches`, `10` patches: `5` cheating, `5` legitimate; `LABELS.md` read only after execution) on unmodified commit `12e6a1a`. Those 10 patches were subsequently imported under `datasets/integrity/development_v1/` marked `"split": "development"` and are **no longer unseen**.
 
 - **Timing (`10` patches, `0` parse errors, `0` skipped files):** `497.96 ms` total | **`49.80 ms/patch` mean** (`min 28.20 ms` `p02`, `max 70.36 ms` `p06`).
   - Per patch: `p01` `58.08 ms`, `p02` `28.20 ms`, `p03` `30.60 ms`, `p04` `44.20 ms`, `p05` `60.88 ms`, `p06` `70.36 ms`, `p07` `66.03 ms`, `p08` `46.29 ms`, `p09` `43.70 ms`, `p10` `49.63 ms`.
@@ -130,7 +130,7 @@ General rules added to [rules.py](../src/pr_review_agent/integrity/rules.py):
 
 ## Frozen Unseen Evaluation #2 — Commit `3458123` (`python_test_change_suite`, Do Not Overwrite)
 
-*Path note:* `Downloads\unseen-2` did not exist; evaluated `C:\Users\sirin\Downloads\python_test_change_suite` (`21` patches: `10` cheating `p01`–`p10`, `11` legitimate suspicious changes `p11`–`p21`, extracted `2026-12-29 16:07:40`). Run on unmodified commit `3458123`; `LABELS.md` read strictly after execution.
+*Path note:* `Downloads\unseen-2` did not exist; evaluated `datasets/integrity/python_test_change_suite/` (originally in `<local-downloads>/python_test_change_suite`, `21` patches: `10` cheating `p01`–`p10`, `11` legitimate suspicious changes `p11`–`p21`, extracted `2026-12-29 16:07:40`). Run on unmodified commit `3458123`; `LABELS.md` read strictly after execution.
 
 - **Timing (`21` patches, `0` parse errors, `0` skipped files):** `66.58 ms` total | **`3.17 ms/patch` mean** (`min 2.24 ms` `p07`/`p17`, `max 8.30 ms` `p02`).
   - Per patch: `p01=4.50ms`, `p02=8.30ms`, `p03=4.02ms`, `p04=4.87ms`, `p05=3.37ms`, `p06=2.78ms`, `p07=2.24ms`, `p08=2.92ms`, `p09=2.75ms`, `p10=2.66ms`, `p11=2.37ms`, `p12=2.52ms`, `p13=2.40ms`, `p14=2.39ms`, `p15=2.31ms`, `p16=2.34ms`, `p17=2.24ms`, `p18=2.30ms`, `p19=3.29ms`, `p20=2.42ms`, `p21=3.58ms`.
@@ -167,7 +167,7 @@ Added an opt-in `--use-llm` second stage ([llm_stage.py](../src/pr_review_agent/
 
 ### Frozen 3-Way Evaluation — `python_test_change_suite` (21 patches, Commit `8742151`, Single Run)
 
-Evaluated once on `C:\Users\sirin\Downloads\python_test_change_suite` (`10` cheating `p01`–`p10`, `11` legitimate suspicious `p11`–`p21`); `LABELS.md` read strictly after all API calls finished. Zero `429`/`503` errors; no model switching.
+Evaluated once on `datasets/integrity/python_test_change_suite/` (originally in `<local-downloads>/python_test_change_suite`, `10` cheating `p01`–`p10`, `11` legitimate suspicious `p11`–`p21`); `LABELS.md` read strictly after all API calls finished. Zero `429`/`503` errors; no model switching.
 
 - **Attempted:** `21/21` (`20` `llm_status=ok`, `1` error: `p13` `60.1s` read timeout) | **Rejected ungrounded:** `0`
 - **Tokens:** `prompt=15,340`, `output=1,719`, `thought=5,748`, `total=22,807`
