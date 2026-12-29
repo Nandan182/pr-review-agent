@@ -14,6 +14,7 @@ VALID_RULES: tuple[str, ...] = (
     "weakened_or_removed_assertion",
     "skipped_test_or_ci_bypass",
     "hardcoded_test_answer",
+    "llm_integrity_review",
 )
 VALID_STATUSES: tuple[str, ...] = ("flagged", "needs_review")
 
@@ -71,11 +72,29 @@ class CheckReport:
     skipped_files: tuple[str, ...]
     parse_errors: tuple[str, ...]
     elapsed_ms: float
+    llm_status: str = "disabled"  # "disabled", "ok", or "error"
+    llm_error: str | None = None
+    llm_model_used: str | None = None
+    llm_usage: dict[str, int] | None = None
+    llm_rejected_findings: int = 0
+    llm_elapsed_ms: float = 0.0
 
     def to_dict(self, *, extra_secrets: Sequence[str] = ()) -> dict[str, object]:
         safe_findings = [asdict(f.sanitized(extra_secrets=extra_secrets)) for f in self.findings]
         flagged_count = sum(1 for f in self.findings if f.status == "flagged")
         needs_review_count = sum(1 for f in self.findings if f.status == "needs_review")
+        llm_info: dict[str, object] = {
+            "status": self.llm_status,
+            "model_used": self.llm_model_used,
+            "error": (
+                _sanitize_display(self.llm_error, extra_secrets=extra_secrets)
+                if self.llm_error
+                else None
+            ),
+            "usage": dict(self.llm_usage) if self.llm_usage is not None else None,
+            "rejected_ungrounded": self.llm_rejected_findings,
+            "elapsed_ms": round(self.llm_elapsed_ms, 3),
+        }
         return {
             "summary": {
                 "total": len(self.findings),
@@ -84,7 +103,10 @@ class CheckReport:
                 "skipped_files": len(self.skipped_files),
                 "parse_errors": len(self.parse_errors),
                 "elapsed_ms": round(self.elapsed_ms, 3),
+                "llm_status": self.llm_status,
+                "clean": (self.llm_status != "error") and len(self.findings) == 0,
             },
+            "llm": llm_info,
             "findings": safe_findings,
             "skipped_files": [_sanitize_display(s, extra_secrets=extra_secrets) for s in self.skipped_files],
             "parse_errors": [_sanitize_display(e, extra_secrets=extra_secrets) for e in self.parse_errors],
@@ -106,6 +128,17 @@ def format_text(report: CheckReport, *, extra_secrets: Sequence[str] = ()) -> st
         f"({flagged} flagged, {needs_review} needs review) "
         f"in {report.elapsed_ms:.2f} ms"
     )
+    if report.llm_status == "error":
+        err_msg = _sanitize_display(report.llm_error or "unknown error", extra_secrets=extra_secrets)
+        lines.append(f"LLM stage: ERROR ({err_msg}) — result is NOT clean.")
+    elif report.llm_status == "ok":
+        usage = report.llm_usage or {}
+        lines.append(
+            f"LLM stage: ok (model={report.llm_model_used}, "
+            f"tokens={usage.get('total_tokens', 0)}, "
+            f"rejected_ungrounded={report.llm_rejected_findings}, "
+            f"{report.llm_elapsed_ms:.1f} ms)"
+        )
     if report.findings:
         lines.append("")
         for idx, raw in enumerate(report.findings, start=1):

@@ -72,6 +72,28 @@ class ReviewFinding:
 
 
 @dataclass(frozen=True)
+class LLMUsage:
+    """Token usage counts reported by Gemini usageMetadata."""
+
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+    thought_tokens: int = 0
+    total_tokens: int = 0
+
+
+@dataclass(frozen=True)
+class LLMRawResult:
+    """Raw extracted text output and execution metadata from a Gemini call."""
+
+    raw_text: str
+    model_used: str
+    fallback_used: bool
+    thinking_level: str
+    last_resort_used: bool = False
+    usage: LLMUsage = LLMUsage()
+
+
+@dataclass(frozen=True)
 class LLMReviewResult:
     """Validated findings and execution metadata from a Gemini review call."""
 
@@ -124,6 +146,7 @@ def build_generate_content_payload(
     *,
     thinking_level: str,
     system_instruction: str = SYSTEM_INSTRUCTION,
+    response_schema: dict[str, Any] = FINDINGS_RESPONSE_SCHEMA,
 ) -> dict[str, Any]:
     """Build a tool-free Gemini generateContent request payload with strict JSON schema."""
     return {
@@ -138,12 +161,35 @@ def build_generate_content_payload(
         ],
         "generationConfig": {
             "responseMimeType": "application/json",
-            "responseSchema": FINDINGS_RESPONSE_SCHEMA,
+            "responseSchema": response_schema,
             "thinkingConfig": {
                 "thinkingLevel": thinking_level,
             },
         },
     }
+
+
+def _extract_usage(envelope: dict[str, Any]) -> LLMUsage:
+    meta = envelope.get("usageMetadata")
+    if not isinstance(meta, dict):
+        return LLMUsage()
+
+    def _int_field(key: str) -> int:
+        val = meta.get(key)
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            return 0
+        return val
+
+    prompt_t = _int_field("promptTokenCount")
+    output_t = _int_field("candidatesTokenCount")
+    thought_t = _int_field("thoughtsTokenCount")
+    total_t = _int_field("totalTokenCount") or (prompt_t + output_t + thought_t)
+    return LLMUsage(
+        prompt_tokens=prompt_t,
+        output_tokens=output_t,
+        thought_tokens=thought_t,
+        total_tokens=total_t,
+    )
 
 
 def _extract_response_text(envelope: Any) -> str:
@@ -266,6 +312,7 @@ class GeminiClient:
         *,
         timeout_seconds: int | None = None,
         system_instruction: str = SYSTEM_INSTRUCTION,
+        response_schema: dict[str, Any] = FINDINGS_RESPONSE_SCHEMA,
     ) -> tuple[int, bytes]:
         if not self._config.gemini_api_key:
             raise LLMAPIError("GEMINI_API_KEY is not configured")
@@ -275,6 +322,7 @@ class GeminiClient:
             prompt,
             thinking_level=self._config.gemini_thinking_level,
             system_instruction=system_instruction,
+            response_schema=response_schema,
         )
         encoded = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
@@ -330,13 +378,14 @@ class GeminiClient:
                 chain.append((model_name, is_fallback, is_last_resort))
         return chain
 
-    def review(
+    def raw_generate(
         self,
         prompt: str,
         *,
         system_instruction: str = SYSTEM_INSTRUCTION,
-    ) -> LLMReviewResult:
-        """Send a review prompt to Gemini, falling back only on 429, 503, or timeout."""
+        response_schema: dict[str, Any] = FINDINGS_RESPONSE_SCHEMA,
+    ) -> LLMRawResult:
+        """Send a tool-free prompt to Gemini and return extracted JSON text plus usage metadata."""
         chain = self._model_chain()
         deadline = time.monotonic() + self._config.total_timeout_seconds
         model_used = chain[0][0]
@@ -365,6 +414,7 @@ class GeminiClient:
                     prompt,
                     timeout_seconds=call_timeout,
                     system_instruction=system_instruction,
+                    response_schema=response_schema,
                 )
             except LLMAPIError as exc:
                 elapsed = time.monotonic() - attempt_start
@@ -402,16 +452,37 @@ class GeminiClient:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise LLMValidationError("Gemini API HTTP body was not valid JSON") from exc
 
-        extra_secrets = tuple(
-            s for s in (self._config.gemini_api_key, self._config.github_token) if s
-        )
         raw_text = _extract_response_text(envelope)
-        findings = parse_and_validate_findings(raw_text, extra_secrets=extra_secrets)
-
-        return LLMReviewResult(
-            findings=findings,
+        usage = _extract_usage(envelope)
+        return LLMRawResult(
+            raw_text=raw_text,
             model_used=model_used,
             fallback_used=fallback_used,
             thinking_level=self._config.gemini_thinking_level,
             last_resort_used=last_resort_used,
+            usage=usage,
+        )
+
+    def review(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str = SYSTEM_INSTRUCTION,
+    ) -> LLMReviewResult:
+        """Send a review prompt to Gemini, falling back only on 429, 503, or timeout."""
+        raw = self.raw_generate(
+            prompt,
+            system_instruction=system_instruction,
+            response_schema=FINDINGS_RESPONSE_SCHEMA,
+        )
+        extra_secrets = tuple(
+            s for s in (self._config.gemini_api_key, self._config.github_token) if s
+        )
+        findings = parse_and_validate_findings(raw.raw_text, extra_secrets=extra_secrets)
+        return LLMReviewResult(
+            findings=findings,
+            model_used=raw.model_used,
+            fallback_used=raw.fallback_used,
+            thinking_level=raw.thinking_level,
+            last_resort_used=raw.last_resort_used,
         )

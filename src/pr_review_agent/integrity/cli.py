@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
+from pr_review_agent.config import Config, ConfigError
 from pr_review_agent.integrity.diff_loader import load_directory_context, load_from_git
-from pr_review_agent.integrity.models import format_json, format_text
+from pr_review_agent.integrity.llm_stage import run_llm_integrity_stage
+from pr_review_agent.integrity.models import CheckReport, format_json, format_text
 from pr_review_agent.integrity.rules import check_changes
 
 
@@ -32,6 +35,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit 1 if any 'flagged' finding is reported.",
     )
+    parser.add_argument(
+        "--use-llm",
+        action="store_true",
+        help="Run optional tool-free Gemini second stage alongside static rules.",
+    )
+    parser.add_argument("--model", default=None, help="Optional Gemini model override.")
+    parser.add_argument(
+        "--no-fallback",
+        action="store_true",
+        help="Disable fallback models when --use-llm is enabled.",
+    )
+    parser.add_argument("--thinking-level", default=None, help="Optional Gemini thinking level.")
     return parser
 
 
@@ -61,6 +76,46 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     report = check_changes(changes, skipped_files=skipped, extra_test_sources=extra_tests)
+
+    if args.use_llm:
+        env = dict(os.environ)
+        if args.model is not None:
+            env["GEMINI_MODEL"] = args.model
+        if args.no_fallback:
+            env["GEMINI_FALLBACK_MODEL"] = ""
+            env["GEMINI_LAST_RESORT_MODEL"] = ""
+        if args.thinking_level is not None:
+            env["GEMINI_THINKING_LEVEL"] = args.thinking_level
+        try:
+            config = Config.from_env(env)
+        except ConfigError as exc:
+            print(f"Error: {exc}")
+            return 2
+
+        llm_res = run_llm_integrity_stage(
+            changes,
+            config,
+            extra_test_sources=extra_tests,
+        )
+        combined = tuple(
+            sorted(
+                (*report.findings, *llm_res.findings),
+                key=lambda f: (f.file, f.line, f.rule, f.status),
+            )
+        )
+        report = CheckReport(
+            findings=combined,
+            skipped_files=report.skipped_files,
+            parse_errors=report.parse_errors,
+            elapsed_ms=report.elapsed_ms + llm_res.elapsed_ms,
+            llm_status=llm_res.status,
+            llm_error=llm_res.error,
+            llm_model_used=llm_res.model_used,
+            llm_usage=llm_res.usage,
+            llm_rejected_findings=llm_res.rejected_count,
+            llm_elapsed_ms=llm_res.elapsed_ms,
+        )
+
     rendered = format_json(report) if args.format == "json" else format_text(report)
 
     if args.output is not None:
@@ -68,6 +123,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(rendered)
 
+    if report.llm_status == "error":
+        return 2
     if args.fail_on_findings and any(f.status == "flagged" for f in report.findings):
         return 1
     return 0
