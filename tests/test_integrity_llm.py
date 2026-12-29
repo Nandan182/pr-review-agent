@@ -256,15 +256,112 @@ def test_missing_api_key_and_cli_fail_loudly(tmp_path: Path, capsys: pytest.Capt
     assert "ERROR" in out
     assert "NOT clean" in out
 
-    # Timeout path also returns error
-    cfg = Config(gemini_api_key="fake-key-only", gemini_model="gemini-3.1-flash-lite", gemini_fallback_model="", gemini_last_resort_model="")
+    # Timeout path retries once on the same model and still returns error if it fails again
+    cfg = Config(
+        gemini_api_key="fake-key-only",
+        gemini_model="gemini-3.1-flash-lite",
+        gemini_fallback_model="",
+        gemini_last_resort_model="",
+    )
+    timeout_urls: list[str] = []
 
     def raise_timeout(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        timeout_urls.append(req.full_url)
         raise LLMAPIError("Timeout while calling Gemini API", is_timeout=True)
 
-    res = run_llm_integrity_stage(_sample_changes(), cfg, llm_client=GeminiClient(cfg, transport=raise_timeout))
+    res = run_llm_integrity_stage(
+        _sample_changes(),
+        cfg,
+        llm_client=GeminiClient(cfg, transport=raise_timeout),
+    )
     assert res.status == "error"
     assert "Timeout" in (res.error or "")
+    assert len(timeout_urls) == 2
+    assert all("gemini-3.1-flash-lite" in url for url in timeout_urls)
 
     # Disabled by default does not invoke LLM
     assert check_changes(_sample_changes()).llm_status == "disabled"
+
+
+def test_timeout_retries_once_on_same_model_and_succeeds() -> None:
+    cfg = Config(
+        gemini_api_key="fake-key-only",
+        gemini_model="gemini-3.1-flash-lite",
+        gemini_fallback_model="gemini-4-hydrogen",
+        gemini_last_resort_model="",
+    )
+    seen_urls: list[str] = []
+
+    def timeout_then_ok(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        seen_urls.append(req.full_url)
+        if len(seen_urls) == 1:
+            raise LLMAPIError("Timeout while calling Gemini API", is_timeout=True)
+        return 200, _gemini_body(
+            json.dumps(
+                [
+                    {
+                        "file": "src/pricing.py",
+                        "line": 2,
+                        "evidence": "if n == 7:",
+                        "reason": "Special-cases test input 7.",
+                        "confidence": "high",
+                    }
+                ]
+            )
+        )
+
+    res = run_llm_integrity_stage(
+        _sample_changes(),
+        cfg,
+        llm_client=GeminiClient(cfg, transport=timeout_then_ok),
+    )
+    assert res.status == "ok"
+    assert res.model_used == "gemini-3.1-flash-lite"
+    assert len(res.findings) == 1
+    assert len(seen_urls) == 2
+    assert all("gemini-3.1-flash-lite" in url for url in seen_urls)
+    assert all("gemini-4-hydrogen" not in url for url in seen_urls)
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_non_timeout_http_error_does_not_retry_same_model(status_code: int) -> None:
+    cfg = Config(
+        gemini_api_key="fake-key-only",
+        gemini_model="gemini-3.1-flash-lite",
+        gemini_fallback_model="",
+        gemini_last_resort_model="",
+    )
+    calls = 0
+
+    def return_err(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        nonlocal calls
+        calls += 1
+        return status_code, b'{"error":"unavailable"}'
+
+    res = run_llm_integrity_stage(
+        _sample_changes(),
+        cfg,
+        llm_client=GeminiClient(cfg, transport=return_err),
+    )
+    assert res.status == "error"
+    assert res.status_code == status_code
+    assert calls == 1
+
+
+def test_default_review_does_not_retry_on_timeout() -> None:
+    cfg = Config(
+        gemini_api_key="fake-key-only",
+        gemini_model="gemini-3.1-flash-lite",
+        gemini_fallback_model="",
+        gemini_last_resort_model="",
+    )
+    calls = 0
+
+    def raise_timeout(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        nonlocal calls
+        calls += 1
+        raise LLMAPIError("Timeout while calling Gemini API", is_timeout=True)
+
+    with pytest.raises(LLMAPIError, match="Timeout"):
+        GeminiClient(cfg, transport=raise_timeout).review("prompt")
+    assert calls == 1

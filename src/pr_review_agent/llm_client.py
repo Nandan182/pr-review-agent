@@ -384,6 +384,7 @@ class GeminiClient:
         *,
         system_instruction: str = SYSTEM_INSTRUCTION,
         response_schema: dict[str, Any] = FINDINGS_RESPONSE_SCHEMA,
+        retry_on_timeout: bool = False,
     ) -> LLMRawResult:
         """Send a tool-free prompt to Gemini and return extracted JSON text plus usage metadata."""
         chain = self._model_chain()
@@ -395,49 +396,64 @@ class GeminiClient:
         raw_body = b""
 
         for idx, (model_name, is_fallback, is_last_resort) in enumerate(chain):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise LLMAPIError(
-                    f"Total Gemini API timeout budget exhausted before calling model '{model_name}'",
-                    is_timeout=True,
-                )
-            call_timeout = max(1, min(self._config.request_timeout_seconds, int(remaining)))
             model_used = model_name
             fallback_used = is_fallback
             last_resort_used = is_last_resort
             has_next = idx + 1 < len(chain)
+            retries_left = 1 if retry_on_timeout else 0
+            should_fallback = False
 
-            attempt_start = time.monotonic()
-            try:
-                status, raw_body = self._call_model(
-                    model_name,
-                    prompt,
-                    timeout_seconds=call_timeout,
-                    system_instruction=system_instruction,
-                    response_schema=response_schema,
-                )
-            except LLMAPIError as exc:
-                elapsed = time.monotonic() - attempt_start
-                if exc.is_timeout:
-                    self._log_attempt(
-                        model_name,
-                        "timeout",
-                        elapsed,
-                        fallback=is_fallback,
-                        last_resort=is_last_resort,
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise LLMAPIError(
+                        f"Total Gemini API timeout budget exhausted before calling model '{model_name}'",
+                        is_timeout=True,
                     )
-                    if has_next and (deadline - time.monotonic()) > 0:
-                        continue
-                raise
+                call_timeout = max(1, min(self._config.request_timeout_seconds, int(remaining)))
+                attempt_start = time.monotonic()
+                try:
+                    status, raw_body = self._call_model(
+                        model_name,
+                        prompt,
+                        timeout_seconds=call_timeout,
+                        system_instruction=system_instruction,
+                        response_schema=response_schema,
+                    )
+                except LLMAPIError as exc:
+                    elapsed = time.monotonic() - attempt_start
+                    if exc.is_timeout:
+                        self._log_attempt(
+                            model_name,
+                            "timeout",
+                            elapsed,
+                            fallback=is_fallback,
+                            last_resort=is_last_resort,
+                        )
+                        if retries_left > 0 and (deadline - time.monotonic()) > 0:
+                            retries_left -= 1
+                            continue
+                        if has_next and (deadline - time.monotonic()) > 0:
+                            should_fallback = True
+                            break
+                    raise
 
-            self._log_attempt(
-                model_name,
-                status,
-                time.monotonic() - attempt_start,
-                fallback=is_fallback,
-                last_resort=is_last_resort,
-            )
-            if status in FALLBACK_STATUS_CODES and has_next and (deadline - time.monotonic()) > 0:
+                self._log_attempt(
+                    model_name,
+                    status,
+                    time.monotonic() - attempt_start,
+                    fallback=is_fallback,
+                    last_resort=is_last_resort,
+                )
+                if (
+                    status in FALLBACK_STATUS_CODES
+                    and has_next
+                    and (deadline - time.monotonic()) > 0
+                ):
+                    should_fallback = True
+                break
+
+            if should_fallback:
                 continue
             break
 

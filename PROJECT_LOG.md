@@ -76,6 +76,14 @@ No secrets, tokens, or credentials belong in this file.
 - Do not push or merge `integrity-baseline` without user approval.
 - Optional future work: decide whether to add a configurable single timeout retry for transient `60s` hangs (without changing models or hiding persistent errors) if evaluated on a fresh dataset.
 
+## 2026-12-29 — Branch `integrity-baseline`: Reproducibility Suite Copy & Same-Model Timeout Retry
+
+### Done
+- Copied `C:\Users\sirin\Downloads\python_test_change_suite` (all `p01`–`p21` patches + `LABELS.md`) unmodified into `datasets/integrity/python_test_change_suite/` (`85` files, `0` SHA-256 mismatches).
+- Added opt-in `retry_on_timeout: bool = False` to `GeminiClient.raw_generate()` (enabled only in `run_llm_integrity_stage`; default `review()` behavior unchanged) to retry once on timeout on the **same model** while remaining strictly fail-closed (`llm_status="error"`, CLI exit `2`) if the retry also times out. Non-timeout `429`/`503` errors are not retried on the same model.
+- Added unit tests covering timeout-then-success (same model, 2 calls, does not hit fallback), double-timeout error (2 calls, still error), `429`/`503` no-retry, and `review()` default no-retry.
+- Left all previously recorded evaluation results untouched.
+
 ## 2026-12-28 — Unseen 32-Bug Set, 5 Improvement Rounds & Public Proof Run
 
 ### Done

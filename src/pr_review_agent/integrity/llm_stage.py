@@ -372,6 +372,7 @@ def run_llm_integrity_stage(
             prompt,
             system_instruction=INTEGRITY_SYSTEM_INSTRUCTION,
             response_schema=INTEGRITY_RESPONSE_SCHEMA,
+            retry_on_timeout=True,
         )
         findings, rejected = parse_and_verify_integrity_findings(
             raw.raw_text,
