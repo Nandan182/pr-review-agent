@@ -9,7 +9,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from pr_review_agent.ast_checks import collect_ast_anchors
+from pr_review_agent.ast_checks import (
+    collect_ast_anchors,
+    collect_deterministic_ast_findings,
+)
 from pr_review_agent.config import Config
 from pr_review_agent.context import build_caller_index, collect_full_file_context
 from pr_review_agent.diff_parser import SkippedFile, filter_and_cap_files
@@ -405,6 +408,7 @@ def review_pull_request(
             f"[{h.tool}:{h.rule_id}] {h.file}:L{h.line} {h.message}" for h in hints
         )
     valid_lines_by_file = {item.filename: item.new_lines for item in filtered.files}
+    ast_sources: dict[str, str] = {}
     ast_anchor_lines: tuple[str, ...] = ()
     if config.enable_ast_checks:
         ast_sources = dict(file_contents)
@@ -471,6 +475,21 @@ def review_pull_request(
         fallback_used = fallback_used or verify_res.fallback_used
         last_resort_used = last_resort_used or verify_res.last_resort_used
         thinking_level = verify_res.thinking_level
+
+    if config.enable_ast_checks and ast_sources:
+        deterministic_findings = collect_deterministic_ast_findings(
+            ast_sources,
+            valid_lines_by_file=valid_lines_by_file,
+            extra_secrets=extra_secrets,
+        )
+        if deterministic_findings:
+            existing_locs = {(f.file, f.line) for f in raw_findings}
+            merged_list = list(raw_findings)
+            for det in deterministic_findings:
+                if (det.file, det.line) not in existing_locs:
+                    merged_list.append(det)
+                    existing_locs.add((det.file, det.line))
+            raw_findings = tuple(merged_list)
 
     scoped_findings = tuple(
         f

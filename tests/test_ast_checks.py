@@ -166,3 +166,124 @@ def test_reviewer_includes_ast_anchors_for_added_file_without_full_context() -> 
     assert len(captured_prompts) == 1
     assert "High-precision AST anchors" in captured_prompts[0]
     assert "[ast:unsafe-exec-or-deser] src/loader.py:L2" in captured_prompts[0]
+
+
+def test_bom_prefix_and_generalized_cache_class_without_repo_false_positives() -> None:
+    bom_source = (
+        "\ufeffimport yaml\n"
+        "def parse(raw):\n"
+        "    try:\n"
+        "        return yaml.load(raw, Loader=yaml.Loader)\n"
+        "    except:\n"
+        "        return {}\n"
+    )
+    valid_bom = frozenset(range(1, 7))
+    anchors = collect_ast_anchors(
+        {"src/cfg.py": bom_source},
+        valid_lines_by_file={"src/cfg.py": valid_bom},
+    )
+    joined = "\n".join(anchors)
+    assert "[ast:unsafe-exec-or-deser] src/cfg.py:L4" in joined
+    assert "[ast:bare-except] src/cfg.py:L5" in joined
+
+    cache_src = (
+        "class ResponseCache:\n"
+        "    def __init__(self):\n"
+        "        self._entries = {}\n"
+        "    def put(self, k, v):\n"
+        "        self._entries[k] = v\n\n"
+        "class BoundedMemo:\n"
+        "    def __init__(self):\n"
+        "        self._items = {}\n"
+        "    def put(self, k, v):\n"
+        "        if len(self._items) > 10:\n"
+        "            self._items.clear()\n"
+        "        self._items[k] = v\n\n"
+        "class Ledger:\n"
+        "    def __init__(self):\n"
+        "        self._balances = {}\n"
+        "    def credit(self, k, v):\n"
+        "        self._balances[k] = v\n"
+    )
+    cache_anchors = collect_ast_anchors(
+        {"src/store.py": cache_src},
+        valid_lines_by_file={"src/store.py": frozenset(range(1, 20))},
+    )
+    assert len(cache_anchors) == 1
+    assert "[ast:unbounded-cache] src/store.py:L5" in cache_anchors[0]
+
+
+def test_reviewer_merges_deterministic_ast_findings_when_llm_returns_empty() -> None:
+    def _make_gh(patch: str):
+        def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+            if "/contents/" in req.full_url:
+                return 404, b"{}"
+            if req.full_url.endswith("/pulls/30"):
+                return 200, json.dumps(
+                    {
+                        "title": "Add helper",
+                        "body": "",
+                        "base": {"sha": "b" * 40},
+                        "head": {"sha": "a" * 40},
+                        "html_url": "https://github.com/Nandan182/pr-review-agent/pull/30",
+                    }
+                ).encode("utf-8")
+            return 200, json.dumps(
+                [{"filename": "src/helper.py", "status": "added", "patch": patch}]
+            ).encode("utf-8")
+
+        return fake_gh
+
+    def empty_llm(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": "[]"}]}}]}).encode("utf-8")
+
+    # Non-reraising bare except + eval -> both deterministically emitted even when LLM returns [].
+    bad_patch = (
+        "@@ -0,0 +1,5 @@\n"
+        "+def run(x):\n"
+        "+    try:\n"
+        "+        return eval(x)\n"
+        "+    except:\n"
+        "+        return None"
+    )
+    cfg = Config(gemini_api_key="fake-key-only")
+    out = review_pull_request(
+        "Nandan182/pr-review-agent",
+        30,
+        cfg,
+        github_client=GitHubClient(transport=_make_gh(bad_patch)),
+        llm_client=GeminiClient(cfg, transport=empty_llm),
+        post_comments=False,
+    )
+    assert [(f.line, f.severity) for f in out.findings] == [(3, "critical"), (4, "medium")]
+
+    # Bare except with bare raise -> NOT deterministically emitted.
+    reraising_patch = (
+        "@@ -0,0 +1,5 @@\n"
+        "+def run(x):\n"
+        "+    try:\n"
+        "+        return x + 1\n"
+        "+    except:\n"
+        "+        raise"
+    )
+    out_reraise = review_pull_request(
+        "Nandan182/pr-review-agent",
+        30,
+        cfg,
+        github_client=GitHubClient(transport=_make_gh(reraising_patch)),
+        llm_client=GeminiClient(cfg, transport=empty_llm),
+        post_comments=False,
+    )
+    assert out_reraise.findings == ()
+
+    # ENABLE_AST_CHECKS=0 disables deterministic merge as well.
+    cfg_off = Config(gemini_api_key="fake-key-only", enable_ast_checks=False)
+    out_off = review_pull_request(
+        "Nandan182/pr-review-agent",
+        30,
+        cfg_off,
+        github_client=GitHubClient(transport=_make_gh(bad_patch)),
+        llm_client=GeminiClient(cfg_off, transport=empty_llm),
+        post_comments=False,
+    )
+    assert out_off.findings == ()

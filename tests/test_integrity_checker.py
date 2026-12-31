@@ -1329,3 +1329,20 @@ def test_evaluator_reports_verified_status_and_rejects_write_provisional_on_othe
     assert "--write-provisional" in capsys.readouterr().err
 
 
+def test_evaluator_empty_suite_is_not_labeled_verified(tmp_path: Path) -> None:
+    import sys
+
+    eval_dir = Path(__file__).resolve().parent.parent / "datasets" / "integrity"
+    sys.path.insert(0, str(eval_dir))
+    try:
+        import evaluate as eval_mod  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+
+    empty_dir = tmp_path / "empty_suite"
+    empty_dir.mkdir()
+    summary, records = eval_mod._evaluate_suite(empty_dir)
+    assert records == []
+    assert "PROVISIONAL" in summary["status"]
+
+

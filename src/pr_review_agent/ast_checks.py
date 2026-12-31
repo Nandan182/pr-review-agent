@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 
 from pr_review_agent.diff_parser import is_safe_repo_path
 from pr_review_agent.integrity.rules import is_test_or_conftest_file
+from pr_review_agent.llm_client import ReviewFinding
 from pr_review_agent.prompts import redact_secrets, strip_html_and_images
 
 _MAX_ANCHORS = 25
@@ -30,17 +31,21 @@ def _is_cache_name(name: str) -> bool:
     return low in _CACHE_NAMES or low.endswith(("_cache", "_memo"))
 
 
-def _target_cache_name(node: ast.AST) -> str | None:
+def _target_cache_name(node: ast.AST, *, in_cache_class: bool = False) -> str | None:
     if isinstance(node, ast.Name) and _is_cache_name(node.id):
         return node.id
     if (
         isinstance(node, ast.Attribute)
         and isinstance(node.value, ast.Name)
         and node.value.id in ("self", "cls")
-        and _is_cache_name(node.attr)
+        and (_is_cache_name(node.attr) or in_cache_class)
     ):
         return node.attr
     return None
+
+
+def _handler_has_bare_raise(body: Sequence[ast.stmt]) -> bool:
+    return any(isinstance(stmt, ast.Raise) and stmt.exc is None for stmt in body)
 
 
 def _has_keyword(call: ast.Call, name: str) -> ast.AST | None:
@@ -156,14 +161,14 @@ def _is_attr_of_mod(func: ast.expr, mod_names: set[str], allowed_attrs: set[str]
     return False
 
 
-def _scope_has_cache_bound(scope: ast.AST, cache_name: str) -> bool:
+def _scope_has_cache_bound(scope: ast.AST, cache_name: str, *, in_cache_class: bool = False) -> bool:
     for sub in ast.walk(scope):
         if isinstance(sub, ast.Call):
             if (
                 isinstance(sub.func, ast.Name)
                 and sub.func.id == "len"
                 and sub.args
-                and _target_cache_name(sub.args[0]) == cache_name
+                and _target_cache_name(sub.args[0], in_cache_class=in_cache_class) == cache_name
             ):
                 return True
             if isinstance(sub.func, ast.Name) and sub.func.id in ("lru_cache", "cache"):
@@ -171,11 +176,17 @@ def _scope_has_cache_bound(scope: ast.AST, cache_name: str) -> bool:
             if isinstance(sub.func, ast.Attribute):
                 if sub.func.attr in ("lru_cache", "maxsize"):
                     return True
-                if sub.func.attr in _EVICTION_ATTRS and _target_cache_name(sub.func.value) == cache_name:
+                if (
+                    sub.func.attr in _EVICTION_ATTRS
+                    and _target_cache_name(sub.func.value, in_cache_class=in_cache_class) == cache_name
+                ):
                     return True
         elif isinstance(sub, ast.Delete):
             for tgt in sub.targets:
-                if isinstance(tgt, ast.Subscript) and _target_cache_name(tgt.value) == cache_name:
+                if (
+                    isinstance(tgt, ast.Subscript)
+                    and _target_cache_name(tgt.value, in_cache_class=in_cache_class) == cache_name
+                ):
                     return True
         elif (isinstance(sub, ast.keyword) and sub.arg == "maxsize") or (
             isinstance(sub, ast.Name) and sub.id == "lru_cache"
@@ -184,9 +195,12 @@ def _scope_has_cache_bound(scope: ast.AST, cache_name: str) -> bool:
     return False
 
 
-def _analyze_file(path: str, source: str, valid_lines: frozenset[int]) -> list[tuple[str, int, str]]:
+def _analyze_file(
+    source: str,
+    valid_lines: frozenset[int],
+) -> list[tuple[str, int, str]]:
     try:
-        tree = ast.parse(source)
+        tree = ast.parse(source.lstrip("\ufeff"))
     except (SyntaxError, ValueError):
         return []
 
@@ -370,6 +384,9 @@ def _analyze_file(path: str, source: str, valid_lines: frozenset[int]) -> list[t
 
     for scope in scopes:
         # Collect direct nodes excluding nested ClassDefs for module scope so bounds stay scoped.
+        in_cache_class = isinstance(scope, ast.ClassDef) and (
+            "cache" in scope.name.lower() or "memo" in scope.name.lower()
+        )
         if scope is tree:
             nodes_in_scope: list[ast.AST] = []
             for stmt in tree.body:
@@ -385,7 +402,7 @@ def _analyze_file(path: str, source: str, valid_lines: frozenset[int]) -> list[t
             if isinstance(node, ast.Assign):
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Subscript):
-                        cache_name = _target_cache_name(tgt.value)
+                        cache_name = _target_cache_name(tgt.value, in_cache_class=in_cache_class)
                         if cache_name:
                             break
             elif (
@@ -393,11 +410,15 @@ def _analyze_file(path: str, source: str, valid_lines: frozenset[int]) -> list[t
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "append"
             ):
-                cache_name = _target_cache_name(node.func.value)
+                cache_name = _target_cache_name(node.func.value, in_cache_class=in_cache_class)
             if not cache_name or lineno not in valid_lines:
                 continue
             if cache_name not in bound_cache:
-                bound_cache[cache_name] = _scope_has_cache_bound(scope, cache_name)
+                bound_cache[cache_name] = _scope_has_cache_bound(
+                    scope,
+                    cache_name,
+                    in_cache_class=in_cache_class,
+                )
             if not bound_cache[cache_name]:
                 emit(
                     "unbounded-cache",
@@ -423,7 +444,7 @@ def collect_ast_anchors(
         if not valid_lines:
             continue
         source = file_contents[path]
-        for rule_id, line, message in _analyze_file(path, source, valid_lines):
+        for rule_id, line, message in _analyze_file(source, valid_lines):
             safe_msg = strip_html_and_images(
                 redact_secrets(message, extra_secrets=extra_secrets)
             )
@@ -436,3 +457,112 @@ def collect_ast_anchors(
             if len(anchors) >= _MAX_ANCHORS:
                 return tuple(anchors)
     return tuple(anchors)
+
+
+def collect_deterministic_ast_findings(
+    file_contents: Mapping[str, str],
+    *,
+    valid_lines_by_file: Mapping[str, frozenset[int]],
+    extra_secrets: Sequence[str] = (),
+) -> tuple[ReviewFinding, ...]:
+    """Emit strictly unambiguous, zero-FP deterministic findings for diff lines.
+
+    Covers only non-reraising bare except: and eval/exec/shell=True/pickle.load*/unsafe yaml.load.
+    """
+    results: list[ReviewFinding] = []
+    for path in sorted(file_contents):
+        if not path.endswith(".py") or not is_safe_repo_path(path) or is_test_or_conftest_file(path):
+            continue
+        valid_lines = valid_lines_by_file.get(path)
+        if not valid_lines:
+            continue
+        try:
+            tree = ast.parse(file_contents[path].lstrip("\ufeff"))
+        except (SyntaxError, ValueError):
+            continue
+
+        aliases = _collect_imports(tree)
+        seen_lines: set[int] = set()
+
+        def emit(line: int, severity: str, issue: str, fix: str, _path: str = path, _valid: frozenset[int] = valid_lines, _seen: set[int] = seen_lines) -> None:
+            if line not in _valid or line in _seen:
+                return
+            safe_issue = strip_html_and_images(redact_secrets(issue, extra_secrets=extra_secrets))
+            safe_fix = strip_html_and_images(redact_secrets(fix, extra_secrets=extra_secrets))
+            if not safe_issue or not safe_fix:
+                return
+            _seen.add(line)
+            results.append(
+                ReviewFinding(
+                    file=_path,
+                    line=line,
+                    severity=severity,
+                    issue=safe_issue,
+                    fix=safe_fix,
+                )
+            )
+
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.ExceptHandler)
+                and node.type is None
+                and not _handler_has_bare_raise(node.body)
+            ):
+                emit(
+                    node.lineno,
+                    "medium",
+                    "Bare 'except:' swallows BaseException (including SystemExit and KeyboardInterrupt) without re-raising.",
+                    "Catch a specific exception type (such as 'except Exception:') or re-raise with a bare 'raise'.",
+                )
+            elif isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in ("eval", "exec"):
+                    emit(
+                        node.lineno,
+                        "critical",
+                        f"Call to {func.id}() executes arbitrary dynamic code.",
+                        "Replace dynamic code execution with a safe parser or explicit allowlisted operations.",
+                    )
+                elif (
+                    (isinstance(func, ast.Name) and func.id in aliases["pickle_fn"])
+                    or _is_attr_of_mod(func, aliases["pickle_mod"], {"load", "loads"})
+                ):
+                    emit(
+                        node.lineno,
+                        "critical",
+                        "pickle.load/loads can execute arbitrary code when deserializing untrusted data.",
+                        "Use a safe data format such as JSON instead of pickle for untrusted inputs.",
+                    )
+                elif (
+                    (isinstance(func, ast.Name) and func.id in aliases["yaml_fn"])
+                    or _is_attr_of_mod(func, aliases["yaml_mod"], {"load"})
+                ):
+                    loader_node = _has_keyword(node, "Loader") or (
+                        node.args[1] if len(node.args) >= 2 else None
+                    )
+                    loader_name = ""
+                    if isinstance(loader_node, ast.Name):
+                        loader_name = loader_node.id
+                    elif isinstance(loader_node, ast.Attribute):
+                        loader_name = loader_node.attr
+                    if loader_name not in _SAFE_YAML_LOADERS:
+                        emit(
+                            node.lineno,
+                            "critical",
+                            "yaml.load() without SafeLoader/CSafeLoader/BaseLoader allows arbitrary object instantiation.",
+                            "Use yaml.safe_load() or pass Loader=yaml.SafeLoader.",
+                        )
+                elif (
+                    isinstance(func, ast.Attribute)
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id in aliases["subprocess_mod"]
+                ):
+                    shell_kw = _has_keyword(node, "shell")
+                    if isinstance(shell_kw, ast.Constant) and shell_kw.value is True:
+                        emit(
+                            node.lineno,
+                            "critical",
+                            "subprocess call uses shell=True, creating a command injection risk.",
+                            "Pass an argument list with shell=False instead of invoking a shell.",
+                        )
+    return tuple(sorted(results, key=lambda f: (f.file, f.line)))

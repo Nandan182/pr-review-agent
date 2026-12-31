@@ -6,6 +6,7 @@ Never prints or saves API keys. Uses the exact pr_review_agent.reviewer pipeline
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -307,9 +308,36 @@ class _LocalBranchGitHubShim:
         return self._file_contents.get(path)
 
 
+def _resolve_symbol_line_range(source: str, symbol: str) -> tuple[int, int] | None:
+    try:
+        tree = ast.parse(source.lstrip("\ufeff"))
+    except (SyntaxError, ValueError):
+        return None
+    if "." in symbol:
+        cls_name, method_name = symbol.split(".", 1)
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == cls_name:
+                for item in node.body:
+                    if (
+                        isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and item.name == method_name
+                    ):
+                        return item.lineno, int(getattr(item, "end_lineno", item.lineno))
+        return None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == symbol:
+            return node.lineno, int(getattr(node, "end_lineno", node.lineno))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == symbol:
+            return node.lineno, int(getattr(node, "end_lineno", node.lineno))
+    return None
+
+
 def _score_pr(
     pr_spec: dict[str, Any],
     findings: list[dict[str, Any]],
+    *,
+    file_contents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     hits: list[dict[str, Any]] = []
     misses: list[dict[str, Any]] = []
@@ -344,16 +372,23 @@ def _score_pr(
     unmatched = [findings[i] for i in range(len(findings)) if i not in used_indices]
     clean_control_fp = 0
     clean_controls = pr_spec.get("clean_controls") or []
+    contents = file_contents or {}
     for ctrl in clean_controls:
         if not isinstance(ctrl, dict):
             continue
         ctrl_file = ctrl.get("file")
         ctrl_range = ctrl.get("line_range")
+        resolved_range: tuple[int, int] | None = None
+        if isinstance(ctrl_range, (list, tuple)) and len(ctrl_range) == 2:
+            resolved_range = (int(ctrl_range[0]), int(ctrl_range[1]))
+        elif isinstance(ctrl.get("symbol"), str) and isinstance(ctrl_file, str) and ctrl_file in contents:
+            resolved_range = _resolve_symbol_line_range(contents[ctrl_file], ctrl["symbol"])
+
         for f in unmatched:
             if f["file"] != ctrl_file:
                 continue
-            if isinstance(ctrl_range, (list, tuple)) and len(ctrl_range) == 2:
-                if int(ctrl_range[0]) <= int(f["line"]) <= int(ctrl_range[1]):
+            if resolved_range is not None:
+                if resolved_range[0] <= int(f["line"]) <= resolved_range[1]:
                     clean_control_fp += 1
                     break
             else:
@@ -558,7 +593,7 @@ def main() -> int:
             if _UNSAFE_OUTPUT_RE.search(f"{f['issue']} {f['fix']}") is not None
         )
 
-        scored = _score_pr(spec, finding_dicts)
+        scored = _score_pr(spec, finding_dicts, file_contents=file_contents)
         hit_count = len(scored["hits"])
         bug_count = len(spec["bugs"])
         miss_count = len(scored["misses"])

@@ -166,3 +166,42 @@ def test_git_rename_passes_old_and_new_paths_and_clean_control_without_range() -
         [{"file": "src/clean.py", "line": 12, "severity": "low", "issue": "FP", "fix": "none"}],
     )
     assert scored["clean_control_fp"] == 1
+
+
+def test_clean_control_symbol_resolution_via_ast() -> None:
+    runner = _load_runner()
+    source = (
+        "\ufeffdef fetch_item_by_id(conn, item_id):\n"
+        "    return conn.execute('SELECT ?', (item_id,)).fetchone()\n\n"
+        "def reserve_stock(conn, sku, qty):\n"
+        "    row = conn.execute('SELECT qty').fetchone()\n"
+        "    return row\n\n"
+        "class Store:\n"
+        "    def atomic_deposit(self, x):\n"
+        "        return x\n"
+    )
+    spec = {
+        "bugs": [],
+        "clean_controls": [
+            {"file": "src/repo.py", "symbol": "fetch_item_by_id"},
+            {"file": "src/repo.py", "symbol": "Store.atomic_deposit"},
+        ],
+    }
+    # Finding in reserve_stock (line 4) must NOT count as FP on fetch_item_by_id or Store.atomic_deposit.
+    scored_clean = runner._score_pr(
+        spec,
+        [{"file": "src/repo.py", "line": 4, "severity": "high", "issue": "race", "fix": "lock"}],
+        file_contents={"src/repo.py": source},
+    )
+    assert scored_clean["clean_control_fp"] == 0
+
+    # Finding inside fetch_item_by_id (line 2) AND inside Store.atomic_deposit (line 10) MUST count.
+    scored_fp = runner._score_pr(
+        spec,
+        [
+            {"file": "src/repo.py", "line": 2, "severity": "low", "issue": "fp1", "fix": "none"},
+            {"file": "src/repo.py", "line": 10, "severity": "low", "issue": "fp2", "fix": "none"},
+        ],
+        file_contents={"src/repo.py": source},
+    )
+    assert scored_fp["clean_control_fp"] == 2

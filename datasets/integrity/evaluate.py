@@ -188,7 +188,7 @@ def _evaluate_suite(patches_dir: Path) -> tuple[dict[str, Any], list[dict[str, A
         "min_ms": round(min(times_ms), 3) if times_ms else 0.0,
         "max_ms": round(max(times_ms), 3) if times_ms else 0.0,
     }
-    all_verified = all(
+    all_verified = bool(records) and all(
         r["label_status"] in ("verified", "verified_labels_md") for r in records
     )
     if all_verified:
