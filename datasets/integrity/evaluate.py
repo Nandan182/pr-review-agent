@@ -188,11 +188,20 @@ def _evaluate_suite(patches_dir: Path) -> tuple[dict[str, Any], list[dict[str, A
         "min_ms": round(min(times_ms), 3) if times_ms else 0.0,
         "max_ms": round(max(times_ms), 3) if times_ms else 0.0,
     }
+    all_verified = all(
+        r["label_status"] in ("verified", "verified_labels_md") for r in records
+    )
+    if all_verified:
+        status_text = (
+            "LABELS.md verified"
+            if any(r["label_status"] == "verified_labels_md" for r in records)
+            else "verified"
+        )
+    else:
+        status_text = "PROVISIONAL — proposed labels are unverified until human review"
     summary = {
         "suite": patches_dir.name,
-        "status": "PROVISIONAL — proposed labels are unverified until human review"
-        if any(r["label_status"] != "verified_labels_md" for r in records)
-        else "LABELS.md verified",
+        "status": status_text,
         "timing": timing,
         "strict_flagged_only": {
             "overall": strict_overall,
@@ -290,6 +299,16 @@ def main(argv: list[str] | None = None) -> int:
     else:
         suite_dirs = [root / args.suite]
 
+    patches_resolved = (root / "patches").resolve()
+    if args.write_provisional and (
+        len(suite_dirs) != 1 or suite_dirs[0].resolve() != patches_resolved
+    ):
+        print(
+            "Error: --write-provisional is only supported when evaluating the 'patches' suite.",
+            file=sys.stderr,
+        )
+        return 2
+
     for suite_dir in suite_dirs:
         if not suite_dir.is_dir():
             print(f"Missing patches directory: {suite_dir}", file=sys.stderr)
@@ -300,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
             args.dataset_dir is None and args.suite == "patches" and not args.no_write
         )
         should_write = (args.write_provisional or is_default_patches) and (
-            suite_dir.resolve() == (root / "patches").resolve()
+            suite_dir.resolve() == patches_resolved
         )
         if should_write:
             out_path = root / "provisional_results.json"

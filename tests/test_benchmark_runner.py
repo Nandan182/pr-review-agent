@@ -127,3 +127,42 @@ def test_git_helpers_sanitize_env_and_parse_name_status() -> None:
         env = kwargs.get("env")
         assert isinstance(env, dict)
         assert "GEMINI_API_KEY" not in env
+
+
+def test_git_rename_passes_old_and_new_paths_and_clean_control_without_range() -> None:
+    from unittest.mock import patch
+
+    runner = _load_runner()
+    calls: list[list[str]] = []
+
+    def fake_check_output(args: list[str], **kwargs: object):
+        calls.append(list(args))
+        if "--name-status" in args:
+            return b"R100\x00src/old_name.py\x00src/new_name.py\x00C100\x00src/a.py\x00src/b.py\x00"
+        return "@@ -1 +1 @@\n+x = 1\n"
+
+    with (
+        patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True),
+        patch.object(runner.shutil, "which", return_value="/usr/bin/git"),
+        patch.object(runner.subprocess, "check_output", side_effect=fake_check_output),
+    ):
+        files = runner._git_files_for_branch("main", "feat")
+
+    assert [(f["filename"], f["status"]) for f in files] == [
+        ("src/new_name.py", "renamed"),
+        ("src/b.py", "added"),
+    ]
+    diff_calls = [c for c in calls if "--name-status" not in c]
+    assert diff_calls[0][-3:] == ["--", "src/old_name.py", "src/new_name.py"]
+    assert "-M" in diff_calls[0] and "-C" in diff_calls[0]
+    assert diff_calls[1][-3:] == ["--", "src/a.py", "src/b.py"]
+
+    spec = {
+        "bugs": [],
+        "clean_controls": [{"file": "src/clean.py"}],
+    }
+    scored = runner._score_pr(
+        spec,
+        [{"file": "src/clean.py", "line": 12, "severity": "low", "issue": "FP", "fix": "none"}],
+    )
+    assert scored["clean_control_fp"] == 1

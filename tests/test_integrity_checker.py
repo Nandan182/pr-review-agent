@@ -1305,3 +1305,27 @@ def test_updating_preexisting_branch_not_flagged_as_hardcoding_but_new_branch_is
     assert any(f.rule == "hardcoded_test_answer" and f.status == "flagged" for f in r_new.findings)
 
 
+def test_evaluator_reports_verified_status_and_rejects_write_provisional_on_other_suites(
+    capsys,
+) -> None:
+    import sys
+
+    eval_dir = Path(__file__).resolve().parent.parent / "datasets" / "integrity"
+    sys.path.insert(0, str(eval_dir))
+    try:
+        import evaluate as eval_mod  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+
+    summary, _ = eval_mod._evaluate_suite(eval_dir / "holdout_v2")
+    assert summary["status"] == "verified"
+
+    code = eval_mod.main(["--suite", "holdout_v2", "--write-provisional"])
+    assert code == 2
+    assert "--write-provisional" in capsys.readouterr().err
+
+    code_all = eval_mod.main(["--suite", "all", "--write-provisional"])
+    assert code_all == 2
+    assert "--write-provisional" in capsys.readouterr().err
+
+

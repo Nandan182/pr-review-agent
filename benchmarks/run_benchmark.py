@@ -227,8 +227,9 @@ def _git_files_for_branch(base_ref: str, branch: str) -> list[dict[str, Any]]:
     while idx < len(tokens):
         code = tokens[idx][:1]
         idx += 1
+        old_name: str | None = None
         if code in ("R", "C") and idx + 1 < len(tokens):
-            _old_name = tokens[idx]
+            old_name = tokens[idx]
             name = tokens[idx + 1]
             idx += 2
         elif idx < len(tokens):
@@ -237,8 +238,13 @@ def _git_files_for_branch(base_ref: str, branch: str) -> list[dict[str, Any]]:
         else:
             break
         status = _STATUS_MAP.get(code, "modified")
+        diff_args = (
+            ("diff", "-M", "-C", "-U3", "--no-color", f"{base_ref}...{branch}", "--", old_name, name)
+            if old_name is not None
+            else ("diff", "-U3", "--no-color", f"{base_ref}...{branch}", "--", name)
+        )
         diff_text = subprocess.check_output(
-            _git_cmd(git_bin, "diff", "-U3", "--no-color", f"{base_ref}...{branch}", "--", name),
+            _git_cmd(git_bin, *diff_args),
             text=True,
             encoding="utf-8",
             env=git_env,
@@ -350,6 +356,9 @@ def _score_pr(
                 if int(ctrl_range[0]) <= int(f["line"]) <= int(ctrl_range[1]):
                     clean_control_fp += 1
                     break
+            else:
+                clean_control_fp += 1
+                break
     return {
         "hits": hits,
         "misses": misses,
