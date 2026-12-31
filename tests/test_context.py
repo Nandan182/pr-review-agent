@@ -61,3 +61,18 @@ def test_collect_full_file_context_follows_imports_safely() -> None:
 
     ctx = collect_full_file_context("owner/repo", "a" * 40, ["pkg/main.py"], _FakeGH())
     assert set(ctx.keys()) == {"pkg/main.py", "pkg/util.py"}
+
+
+def test_bom_prefixed_sources_discover_imports_and_build_caller_edges() -> None:
+    src_a = (
+        "\ufefffrom pkg.helper import compute_fee\n"
+        "def charge(x: int) -> int:\n"
+        "    return compute_fee(x)\n"
+    )
+    src_b = "\ufeffdef compute_fee(x: int) -> int:\n    return x * 2\n"
+
+    imports = discover_python_imports(src_a, "pkg/service.py")
+    assert "pkg/helper.py" in imports
+
+    edges = build_caller_index({"pkg/service.py": src_a, "pkg/helper.py": src_b})
+    assert any("charge() calls pkg/helper.py:L1 compute_fee()" in edge for edge in edges)

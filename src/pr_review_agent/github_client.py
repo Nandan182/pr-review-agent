@@ -245,7 +245,7 @@ class GitHubClient:
         if len(decoded) > max_bytes or b"\x00" in decoded:
             return None
         try:
-            return decoded.decode("utf-8")
+            return decoded.decode("utf-8-sig")
         except UnicodeDecodeError:
             return None
 

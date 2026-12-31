@@ -28,7 +28,7 @@ def _module_to_candidate_paths(module: str, current_file: str) -> list[str]:
 def discover_python_imports(source: str, current_file: str) -> list[str]:
     """Statically discover candidate same-repo Python module paths imported by source."""
     try:
-        tree = ast.parse(source)
+        tree = ast.parse(source.lstrip("\ufeff"))
     except (SyntaxError, ValueError):
         return []
 
@@ -115,7 +115,7 @@ def _collect_definitions(file_contents: Mapping[str, str]) -> dict[str, list[tup
         if not path.endswith(".py"):
             continue
         try:
-            tree = ast.parse(source)
+            tree = ast.parse(source.lstrip("\ufeff"))
         except (SyntaxError, ValueError):
             continue
         for node in tree.body:
@@ -159,7 +159,7 @@ def build_caller_index(file_contents: Mapping[str, str]) -> tuple[str, ...]:
         if not path.endswith(".py"):
             continue
         try:
-            tree = ast.parse(source)
+            tree = ast.parse(source.lstrip("\ufeff"))
         except (SyntaxError, ValueError):
             continue
         import_map = _build_local_import_map(tree)

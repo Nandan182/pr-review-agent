@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import urllib.request
 
@@ -150,3 +151,16 @@ def test_invalid_repo_and_pr_rejected() -> None:
         client.fetch_pull_request("owner/repo", 0)
     with pytest.raises(ValueError):
         client.fetch_pull_request("owner/repo", True)  # type: ignore[arg-type]
+
+
+def test_fetch_file_content_strips_utf8_bom() -> None:
+    raw = "\ufeffdef helper():\n    return 1\n".encode()
+    encoded = base64.b64encode(raw).decode("ascii")
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        body = {"type": "file", "size": len(raw), "encoding": "base64", "content": encoded}
+        return 200, json.dumps(body).encode("utf-8")
+
+    gh = GitHubClient(transport=fake_transport)
+    fetched = gh.fetch_file_content("owner/repo", "src/bom.py", ref="a" * 40)
+    assert fetched == "def helper():\n    return 1\n"
