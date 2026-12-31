@@ -96,6 +96,30 @@ BINARY_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
+MINIFIED_SUFFIXES: tuple[str, ...] = (".min.js", ".min.css", ".bundle.js", ".map")
+_MINIFIED_MAX_LINE_CHARS = 4_000
+_MINIFIED_AVG_LINE_CHARS = 500
+_MINIFIED_MIN_LINES_FOR_AVG = 3
+_LOW_PRIORITY_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".md",
+        ".markdown",
+        ".mdx",
+        ".rst",
+        ".txt",
+        ".adoc",
+        ".json",
+        ".jsonc",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".conf",
+        ".lock",
+    }
+)
+
 _HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -137,9 +161,7 @@ def is_safe_repo_path(path: str) -> bool:
     if path.startswith("/"):
         return False
     parts = path.split("/")
-    if any(part in ("", ".", "..") for part in parts):
-        return False
-    return True
+    return not any(part in ("", ".", "..") for part in parts)
 
 
 def is_lockfile(filename: str) -> bool:
@@ -164,6 +186,35 @@ def is_binary_file(filename: str, patch: str | None) -> bool:
     return False
 
 
+def is_minified_or_generated(filename: str, patch: str | None) -> bool:
+    """Return True if filename or patch lines indicate minified or generated output."""
+    base = posixpath.basename(filename).lower()
+    if base.endswith(MINIFIED_SUFFIXES):
+        return True
+    if not patch:
+        return False
+    lines: list[str] = []
+    for raw_line in patch.splitlines():
+        if raw_line.startswith(("+++ ", "--- ", "@@")):
+            continue
+        if raw_line.startswith(("+", " ")):
+            content = raw_line[1:]
+            if content.strip():
+                if len(content) > _MINIFIED_MAX_LINE_CHARS:
+                    return True
+                lines.append(content)
+    if len(lines) >= _MINIFIED_MIN_LINES_FOR_AVG:
+        avg_len = sum(len(ln) for ln in lines) / len(lines)
+        if avg_len > _MINIFIED_AVG_LINE_CHARS:
+            return True
+    return False
+
+
+def _is_low_priority_file(filename: str) -> bool:
+    _, ext = posixpath.splitext(posixpath.basename(filename).lower())
+    return ext in _LOW_PRIORITY_EXTENSIONS
+
+
 def extract_new_line_numbers(patch: str) -> frozenset[int]:
     """Extract valid new-side line numbers present in a unified diff patch."""
     lines: set[int] = set()
@@ -176,13 +227,10 @@ def extract_new_line_numbers(patch: str) -> frozenset[int]:
             continue
         if current_new_line is None:
             continue
-        if raw_line.startswith("+"):
+        if raw_line.startswith(("+", " ")):
             lines.add(current_new_line)
             current_new_line += 1
-        elif raw_line.startswith(" "):
-            lines.add(current_new_line)
-            current_new_line += 1
-        elif raw_line.startswith("-") or raw_line.startswith("\\"):
+        elif raw_line.startswith(("-", "\\")):
             continue
     return frozenset(lines)
 
@@ -201,7 +249,7 @@ def annotate_patch_with_line_numbers(patch: str) -> str:
         if current_new_line is None:
             output.append(raw_line)
             continue
-        if raw_line.startswith("+") or raw_line.startswith(" "):
+        if raw_line.startswith(("+", " ")):
             output.append(f"L{current_new_line}: {raw_line}")
             current_new_line += 1
         else:
@@ -216,14 +264,12 @@ def filter_and_cap_files(
     max_total_diff_bytes: int,
     max_files: int,
 ) -> FilteredDiff:
-    """Filter out lockfiles, binaries, and oversized diffs while capping total size."""
+    """Filter out lockfiles, binaries, minified, and oversized diffs while capping total size."""
     if max_file_diff_bytes < 1 or max_total_diff_bytes < 1 or max_files < 1:
         raise ValueError("Size and file caps must be >= 1")
 
-    included: list[DiffFile] = []
+    candidates: list[tuple[str, str, str, int]] = []
     skipped: list[SkippedFile] = []
-    total_bytes = 0
-    truncated = False
 
     for entry in raw_files:
         filename = str(entry.get("filename", ""))
@@ -243,11 +289,27 @@ def filter_and_cap_files(
         if patch is None or patch.strip() == "":
             skipped.append(SkippedFile(filename=filename, reason="no_patch"))
             continue
+        if is_minified_or_generated(filename, patch):
+            skipped.append(SkippedFile(filename=filename, reason="minified"))
+            continue
 
         patch_bytes = len(patch.encode("utf-8"))
         if patch_bytes > max_file_diff_bytes:
             skipped.append(SkippedFile(filename=filename, reason="file_too_large"))
             continue
+
+        candidates.append((filename, status, patch, patch_bytes))
+
+    # When caps would drop files, review code files ahead of docs/text/json configs.
+    total_candidate_bytes = sum(item[3] for item in candidates)
+    if len(candidates) > max_files or total_candidate_bytes > max_total_diff_bytes:
+        candidates = sorted(candidates, key=lambda item: 1 if _is_low_priority_file(item[0]) else 0)
+
+    included: list[DiffFile] = []
+    total_bytes = 0
+    truncated = False
+
+    for filename, status, patch, patch_bytes in candidates:
         if len(included) >= max_files:
             skipped.append(SkippedFile(filename=filename, reason="max_files_reached"))
             truncated = True

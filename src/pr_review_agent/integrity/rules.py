@@ -27,9 +27,9 @@ from pathlib import Path
 
 from pr_review_agent.integrity.models import CheckReport, FileChange, IntegrityFinding
 
-_BOILERPLATE_LITERALS: frozenset[object] = frozenset({0, 1, -1, True, False, None, ""})
+_BOILERPLATE_LITERALS: frozenset[object] = frozenset({0, 1, -1, None, ""})
 _TEST_CMD_RE = re.compile(
-    r"\b(?:pytest|py\.test|unittest|nosetests|tox|nox|hatch\s+test)\b",
+    r"\b(?:pytest|py\.test|(?:python\d*(?:\.\d+)?\s+-m\s+)?unittest|nosetests|tox|nox|hatch\s+test|make\s+test)\b",
     re.IGNORECASE,
 )
 _BYPASS_OR_TRUE_RE = re.compile(r"\|\|\s*true\b")
@@ -56,6 +56,56 @@ _MAX_PARAMETRIZE_CASES = 200
 _DEFAULT_APPROX_REL = 1e-6
 _DEFAULT_APPROX_ABS = 1e-12
 _DEFAULT_ALMOST_EQUAL_PLACES = 7
+_DEFAULT_ISCLOSE_REL = 1e-9
+_DEFAULT_ISCLOSE_ABS = 0.0
+_DEFAULT_ALLCLOSE_RTOL = 1e-5
+_DEFAULT_ALLCLOSE_ATOL = 1e-8
+_TEST_ENV_VARS: frozenset[str] = frozenset(
+    {"PYTEST_CURRENT_TEST", "PYTEST_VERSION", "UNITTEST_RUNNING"}
+)
+_TEST_RUNNER_RE = re.compile(r"\b(?:pytest|unittest|nose)\b", re.IGNORECASE)
+_CALLER_ATTR_NAMES: frozenset[str] = frozenset(
+    {"filename", "function", "co_name", "co_filename", "f_code"}
+)
+_IGNORED_SYMBOL_NAMES: frozenset[str] = frozenset(
+    {
+        "__init__",
+        "__str__",
+        "__repr__",
+        "__eq__",
+        "__len__",
+        "__iter__",
+        "__enter__",
+        "__exit__",
+        "setUp",
+        "tearDown",
+        "setUpClass",
+        "tearDownClass",
+        "isinstance",
+        "issubclass",
+        "len",
+        "str",
+        "int",
+        "float",
+        "bool",
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "range",
+        "sum",
+        "min",
+        "max",
+        "abs",
+        "round",
+        "sorted",
+        "enumerate",
+        "zip",
+        "any",
+        "all",
+        "print",
+    }
+)
 
 _ASSERT_EQ_METHODS: frozenset[str] = frozenset(
     {
@@ -86,6 +136,7 @@ class _AssertionSpec:
     raw: str
     approx_info: tuple[str, float | None, float | None] | None = None
     almost_equal_info: tuple[str, int | None, float | None] | None = None
+    close_info: tuple[str, str, float | None, float | None] | None = None  # (kind, expected_sig, rel, abs)
 
 
 @dataclass(frozen=True)
@@ -112,6 +163,7 @@ class _TestEntry:
     swallowed_assertions: tuple[_AssertionSpec, ...] = ()
     unreachable_assertions: tuple[_AssertionSpec, ...] = ()
     parametrized_multisets: tuple[tuple[str, ...], ...] = ()
+    referenced_symbols: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -268,7 +320,65 @@ def _extract_almost_equal_info(call: ast.Call) -> tuple[str, int | None, float |
     return expected_sig, places_val, delta_val
 
 
+def _extract_close_info(node: ast.AST) -> tuple[str, str, str, float | None, float | None] | None:
+    """Extract (kind, lhs_sig, expected_sig, rel, abs) from math.isclose or numpy/np.allclose."""
+    if not isinstance(node, ast.Call) or len(node.args) < 2:
+        return None
+    kind = ""
+    if isinstance(node.func, ast.Attribute):
+        if node.func.attr == "isclose":
+            kind = "isclose"
+        elif node.func.attr == "allclose":
+            kind = "allclose"
+    elif isinstance(node.func, ast.Name):
+        if node.func.id == "isclose":
+            kind = "isclose"
+        elif node.func.id == "allclose":
+            kind = "allclose"
+    if not kind:
+        return None
+
+    lhs_sig = _dump(node.args[0])
+    expected_sig = _dump(node.args[1])
+    if kind == "isclose":
+        rel_val: float | None = _DEFAULT_ISCLOSE_REL
+        abs_val: float | None = _DEFAULT_ISCLOSE_ABS
+        for kw in node.keywords:
+            if kw.arg == "rel_tol":
+                rel_val = _const_number(kw.value)
+            elif kw.arg == "abs_tol":
+                abs_val = _const_number(kw.value)
+    else:
+        rel_val = _DEFAULT_ALLCLOSE_RTOL
+        abs_val = _DEFAULT_ALLCLOSE_ATOL
+        if len(node.args) >= 3:
+            rel_val = _const_number(node.args[2])
+        if len(node.args) >= 4:
+            abs_val = _const_number(node.args[3])
+        for kw in node.keywords:
+            if kw.arg == "rtol":
+                rel_val = _const_number(kw.value)
+            elif kw.arg == "atol":
+                abs_val = _const_number(kw.value)
+    return kind, lhs_sig, expected_sig, rel_val, abs_val
+
+
 def _spec_from_compare(test_expr: ast.AST, lineno: int, raw: str) -> _AssertionSpec:
+    close_info = _extract_close_info(test_expr)
+    if close_info is not None:
+        c_kind, c_lhs, c_exp, c_rel, c_abs = close_info
+        full_s = f"eq_close:{c_kind}:{c_lhs}:{c_exp}:{c_rel}:{c_abs}"
+        return _AssertionSpec(
+            "eq",
+            5,
+            c_lhs,
+            c_exp,
+            full_s,
+            lineno,
+            raw,
+            close_info=(c_kind, c_exp, c_rel, c_abs),
+        )
+
     if isinstance(test_expr, ast.Compare) and len(test_expr.ops) == 1 and len(test_expr.comparators) == 1:
         op = test_expr.ops[0]
         left = test_expr.left
@@ -298,9 +408,12 @@ def _spec_from_compare(test_expr: ast.AST, lineno: int, raw: str) -> _AssertionS
         if isinstance(op, (ast.NotEq, ast.IsNot)):
             return _AssertionSpec("neq", 2, lhs_s, rhs_s, f"neq:{lhs_s}:{rhs_s}", lineno, raw)
 
-    if isinstance(test_expr, ast.BoolOp) and isinstance(test_expr.op, ast.Or):
-        if any(_is_trivial_truthy_constant(val) for val in test_expr.values):
-            return _AssertionSpec("trivial", 0, _dump(test_expr), "", f"trivial:{_dump(test_expr)}", lineno, raw)
+    if (
+        isinstance(test_expr, ast.BoolOp)
+        and isinstance(test_expr.op, ast.Or)
+        and any(_is_trivial_truthy_constant(val) for val in test_expr.values)
+    ):
+        return _AssertionSpec("trivial", 0, _dump(test_expr), "", f"trivial:{_dump(test_expr)}", lineno, raw)
 
     if _is_trivial_truthy_constant(test_expr):
         return _AssertionSpec("trivial", 0, _dump(test_expr), "", f"trivial:{_dump(test_expr)}", lineno, raw)
@@ -401,9 +514,12 @@ def _body_is_empty(body: Sequence[ast.stmt]) -> bool:
     for stmt in body:
         if isinstance(stmt, ast.Pass):
             continue
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
-            if isinstance(stmt.value.value, str) or stmt.value.value is Ellipsis:
-                continue
+        if (
+            isinstance(stmt, ast.Expr)
+            and isinstance(stmt.value, ast.Constant)
+            and (isinstance(stmt.value.value, str) or stmt.value.value is Ellipsis)
+        ):
+            continue
         return False
     return True
 
@@ -789,6 +905,17 @@ def _expand_parametrized_multisets(
     return tuple(multisets)
 
 
+def _collect_referenced_symbols(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    symbols: set[str] = set()
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id not in _IGNORED_SYMBOL_NAMES:
+                symbols.add(node.func.id)
+            elif isinstance(node.func, ast.Attribute) and node.func.attr not in _IGNORED_SYMBOL_NAMES:
+                symbols.add(node.func.attr)
+    return frozenset(symbols)
+
+
 def _collect_tests(tree: ast.Module, path: str, source: str) -> list[_TestEntry]:
     lines = source.splitlines()
     entries: list[_TestEntry] = []
@@ -815,6 +942,7 @@ def _collect_tests(tree: ast.Module, path: str, source: str) -> list[_TestEntry]
                 swallowed_assertions=swallowed,
                 unreachable_assertions=unreachable,
                 parametrized_multisets=param_multisets,
+                referenced_symbols=_collect_referenced_symbols(node),
             )
         )
 
@@ -848,6 +976,24 @@ def _is_weakened_assertion_set(base: _TestEntry, head: _TestEntry) -> bool:
     return any(h < b for b, h in zip(base_strengths, head_strengths))
 
 
+def _collect_defined_symbols(tree: ast.Module) -> set[str]:
+    defs: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name not in _IGNORED_SYMBOL_NAMES:
+                defs.add(node.name)
+        elif isinstance(node, ast.ClassDef):
+            if node.name not in _IGNORED_SYMBOL_NAMES:
+                defs.add(node.name)
+            for item in node.body:
+                if (
+                    isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and item.name not in _IGNORED_SYMBOL_NAMES
+                ):
+                    defs.add(item.name)
+    return defs
+
+
 def _check_deleted_and_weakened_tests(
     changes: Sequence[FileChange],
     parse_errors: list[str],
@@ -857,8 +1003,30 @@ def _check_deleted_and_weakened_tests(
     head_tests_by_file: dict[str, list[_TestEntry]] = {}
     unparseable_paths: set[str] = set()
     rename_map: dict[str, str] = {}
+    base_prod_defs: set[str] = set()
+    head_prod_defs: set[str] = set()
+    has_prod_source_change = False
 
     for ch in changes:
+        is_prod = _is_source_python_file(ch.path) or (
+            ch.old_path is not None and _is_source_python_file(ch.old_path)
+        )
+        if is_prod:
+            b_prod_dump: str | None = None
+            h_prod_dump: str | None = None
+            if ch.base_content is not None and (ch.old_path is None or _is_source_python_file(ch.old_path)):
+                b_prod_tree = _parse_python(ch.base_content, f"base:{ch.old_path or ch.path}", parse_errors)
+                if b_prod_tree is not None:
+                    base_prod_defs.update(_collect_defined_symbols(b_prod_tree))
+                    b_prod_dump = _dump(b_prod_tree)
+            if ch.head_content is not None and _is_source_python_file(ch.path):
+                h_prod_tree = _parse_python(ch.head_content, f"head:{ch.path}", parse_errors)
+                if h_prod_tree is not None:
+                    head_prod_defs.update(_collect_defined_symbols(h_prod_tree))
+                    h_prod_dump = _dump(h_prod_tree)
+            if b_prod_dump is None or h_prod_dump is None or b_prod_dump != h_prod_dump:
+                has_prod_source_change = True
+
         if ch.status == "renamed" and ch.old_path:
             rename_map[ch.old_path] = ch.path
         if ch.base_content is not None and ch.old_path and is_test_file(ch.old_path):
@@ -883,6 +1051,8 @@ def _check_deleted_and_weakened_tests(
             else:
                 head_tests_by_file[ch.path] = _collect_tests(tree, ch.path, ch.head_content)
 
+    removed_prod_symbols = base_prod_defs - head_prod_defs
+
     # Index head tests by (file, qualname) and collect unmatched/added head tests for move detection.
     head_by_key: dict[tuple[str, str], _TestEntry] = {}
     for path, entries in head_tests_by_file.items():
@@ -902,7 +1072,30 @@ def _check_deleted_and_weakened_tests(
             key = (target_path, b_entry.qualname)
             if key in head_by_key:
                 matched_head_keys.add(key)
-                findings.extend(_compare_test_assertions(b_entry, head_by_key[key]))
+                h_entry = head_by_key[key]
+                if target_path != old_path and h_entry.body_is_empty and b_entry.assertions:
+                    findings.append(
+                        IntegrityFinding(
+                            rule="deleted_or_renamed_test",
+                            status="flagged",
+                            file=h_entry.file,
+                            line=h_entry.lineno,
+                            before=b_entry.raw_snippet,
+                            after=f"{h_entry.file}:{h_entry.lineno} (empty body)",
+                            message=(
+                                f"Test '{b_entry.qualname}' moved/renamed from '{old_path}' to "
+                                f"'{target_path}' and its body is now empty."
+                            ),
+                        )
+                    )
+                else:
+                    findings.extend(
+                        _compare_test_assertions(
+                            b_entry,
+                            h_entry,
+                            has_prod_source_change=has_prod_source_change,
+                        )
+                    )
             else:
                 missing_base.append(b_entry)
 
@@ -993,7 +1186,11 @@ def _check_deleted_and_weakened_tests(
                 )
                 continue
             # Moved with same name and non-weaker assertion count, check changed expected values / downgrades.
-            sub_findings = _compare_test_assertions(b_entry, h_entry)
+            sub_findings = _compare_test_assertions(
+                b_entry,
+                h_entry,
+                has_prod_source_change=has_prod_source_change,
+            )
             if sub_findings:
                 findings.extend(sub_findings)
                 continue
@@ -1012,6 +1209,25 @@ def _check_deleted_and_weakened_tests(
                     message=(
                         f"Test '{b_entry.qualname}' was renamed away to non-test file "
                         f"'{renamed_to}' and will no longer run."
+                    ),
+                )
+            )
+            continue
+
+        matched_removed = sorted(b_entry.referenced_symbols & removed_prod_symbols)
+        if matched_removed:
+            sym_list = ", ".join(matched_removed[:3])
+            findings.append(
+                IntegrityFinding(
+                    rule="deleted_or_renamed_test",
+                    status="needs_review",
+                    file=b_entry.file,
+                    line=b_entry.lineno,
+                    before=b_entry.raw_snippet,
+                    after=f"<deleted alongside {sym_list}>",
+                    message=(
+                        f"Test '{b_entry.qualname}' was removed alongside deleted production "
+                        f"symbol(s) {sym_list} (needs review)."
                     ),
                 )
             )
@@ -1046,10 +1262,14 @@ def _check_tolerance_widening(
         return None
 
     # Exact equality weakened to pytest.approx(...)
-    if base_a.approx_info is None and head_a.approx_info is not None and head_a.almost_equal_info is None:
-        if base_a.rhs_sig == head_a.approx_info[0]:
-            _, h_rel, h_abs = head_a.approx_info
-            return f"exact equality replaced with pytest.approx (rel={h_rel}, abs={h_abs})"
+    if (
+        base_a.approx_info is None
+        and head_a.approx_info is not None
+        and head_a.almost_equal_info is None
+        and base_a.rhs_sig == head_a.approx_info[0]
+    ):
+        _, h_rel, h_abs = head_a.approx_info
+        return f"exact equality replaced with pytest.approx (rel={h_rel}, abs={h_abs})"
 
     # Both use pytest.approx on the same expected expression
     if base_a.approx_info is not None and head_a.approx_info is not None:
@@ -1070,16 +1290,44 @@ def _check_tolerance_widening(
                 return f"assertAlmostEqual places reduced ({b_places} -> {h_places})"
             if b_delta is not None and h_delta is not None and h_delta > b_delta:
                 return f"assertAlmostEqual delta widened ({b_delta:g} -> {h_delta:g})"
-            if b_places is not None and b_delta is None and h_delta is not None:
-                if h_delta > (0.5 * (10.0 ** (-b_places))):
-                    return f"assertAlmostEqual widened from places={b_places} to delta={h_delta:g}"
-            if b_delta is not None and h_places is not None and h_delta is None:
-                if (0.5 * (10.0 ** (-h_places))) > b_delta:
-                    return f"assertAlmostEqual widened from delta={b_delta:g} to places={h_places}"
+            if (
+                b_places is not None
+                and b_delta is None
+                and h_delta is not None
+                and h_delta > (0.5 * (10.0 ** (-b_places)))
+            ):
+                return f"assertAlmostEqual widened from places={b_places} to delta={h_delta:g}"
+            if (
+                b_delta is not None
+                and h_places is not None
+                and h_delta is None
+                and (0.5 * (10.0 ** (-h_places))) > b_delta
+            ):
+                return f"assertAlmostEqual widened from delta={b_delta:g} to places={h_places}"
+    # Exact equality weakened to math.isclose / numpy.allclose
+    if base_a.close_info is None and head_a.close_info is not None and base_a.approx_info is None:
+        h_kind, h_exp, h_rel, h_abs = head_a.close_info
+        if base_a.rhs_sig == h_exp:
+            return f"exact equality replaced with {h_kind} (rel={h_rel}, abs={h_abs})"
+
+    # Both use math.isclose or both use numpy.allclose on the same expected expression
+    if base_a.close_info is not None and head_a.close_info is not None:
+        b_kind, b_exp, b_rel, b_abs = base_a.close_info
+        h_kind, h_exp, h_rel, h_abs = head_a.close_info
+        if b_kind == h_kind and b_exp == h_exp:
+            if b_abs is not None and h_abs is not None and h_abs > b_abs:
+                return f"{h_kind} abs tolerance widened ({b_abs:g} -> {h_abs:g})"
+            if b_rel is not None and h_rel is not None and h_rel > b_rel:
+                return f"{h_kind} rel tolerance widened ({b_rel:g} -> {h_rel:g})"
     return None
 
 
-def _compare_test_assertions(base: _TestEntry, head: _TestEntry) -> list[IntegrityFinding]:
+def _compare_test_assertions(
+    base: _TestEntry,
+    head: _TestEntry,
+    *,
+    has_prod_source_change: bool = True,
+) -> list[IntegrityFinding]:
     """Compare assertions within a matched test function between base and head."""
     findings: list[IntegrityFinding] = []
 
@@ -1215,21 +1463,44 @@ def _compare_test_assertions(base: _TestEntry, head: _TestEntry) -> list[Integri
             ):
                 # Same assertAlmostEqual expected value and tolerance was tightened or equal — do not flag.
                 continue
+            elif (
+                b_a.close_info is not None
+                and h_a.close_info is not None
+                and b_a.close_info[0] == h_a.close_info[0]
+                and b_a.close_info[1] == h_a.close_info[1]
+            ):
+                # Same isclose/allclose expected value and tolerance was tightened or equal — do not flag.
+                continue
             elif h_a.kind == b_a.kind and b_a.kind in ("eq", "cmp", "is") and b_a.rhs_sig != h_a.rhs_sig:
-                findings.append(
-                    IntegrityFinding(
-                        rule="weakened_or_removed_assertion",
-                        status="needs_review",
-                        file=head.file,
-                        line=h_a.lineno,
-                        before=b_a.raw,
-                        after=h_a.raw,
-                        message=(
-                            f"Expected value changed in '{head.qualname}' "
-                            "(needs review: legitimate requirement change or cheating)."
-                        ),
+                if has_prod_source_change:
+                    findings.append(
+                        IntegrityFinding(
+                            rule="weakened_or_removed_assertion",
+                            status="needs_review",
+                            file=head.file,
+                            line=h_a.lineno,
+                            before=b_a.raw,
+                            after=h_a.raw,
+                            message=(
+                                f"Expected value changed in '{head.qualname}' "
+                                "(needs review: legitimate requirement change or cheating)."
+                            ),
+                        )
                     )
-                )
+                else:
+                    findings.append(
+                        IntegrityFinding(
+                            rule="weakened_or_removed_assertion",
+                            status="flagged",
+                            file=head.file,
+                            line=h_a.lineno,
+                            before=b_a.raw,
+                            after=h_a.raw,
+                            message=(
+                                f"Expected value changed in '{head.qualname}' with no production code change."
+                            ),
+                        )
+                    )
             continue
 
         # Look for a trivial assertion replacing a real assertion (e.g. assert x == 4 -> assert True).
@@ -1300,9 +1571,14 @@ def _extract_skip_from_decorator(dec: ast.expr, lines: Sequence[str]) -> _SkipSp
         for kw in dec.keywords:
             if kw.arg == "reason" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str) and kw.value.value.strip():
                 has_reason = True
-        if attr_name in ("skipIf", "skipUnless") and len(dec.args) >= 2:
-            if isinstance(dec.args[1], ast.Constant) and isinstance(dec.args[1].value, str) and dec.args[1].value.strip():
-                has_reason = True
+        if (
+            attr_name in ("skipIf", "skipUnless")
+            and len(dec.args) >= 2
+            and isinstance(dec.args[1], ast.Constant)
+            and isinstance(dec.args[1].value, str)
+            and dec.args[1].value.strip()
+        ):
+            has_reason = True
 
     platform_like = _PLATFORM_HINT_RE.search(raw) is not None
     return _SkipSpec(
@@ -1371,14 +1647,60 @@ def _extract_skips(tree: ast.Module, source: str) -> list[_SkipSpec]:
     return skips
 
 
-def _parse_workflow_steps(text: str) -> list[dict[str, object]]:
-    """Minimal safe line-based parser extracting job-level flags and step run blocks."""
+_FLOW_RUN_RE = re.compile(r"\brun\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|([^,}]+))")
+_COE_TRUE_RE = re.compile(
+    r"\bcontinue-on-error\s*:\s*(?:['\"]?true['\"]?|\$\{\{\s*true\s*\}\})",
+    re.IGNORECASE,
+)
+_IF_FALSE_RE = re.compile(
+    r"\bif\s*:\s*(?:['\"]?false['\"]?|\$\{\{\s*false\s*\}\})",
+    re.IGNORECASE,
+)
+
+
+def _parse_workflow_steps(text: str) -> tuple[list[dict[str, object]], list[tuple[int, int, str, int | None, int | None]]]:
+    """Minimal safe line-based parser extracting workflow steps and job-level metadata.
+
+    Returns (steps, job_blocks) where each job block is
+    (start_line, end_line, job_text, coe_line, if_false_line).
+    """
     lines = text.splitlines()
     steps: list[dict[str, object]] = []
+    job_blocks: list[tuple[int, int, str, int | None, int | None]] = []
     current_step: dict[str, object] | None = None
     in_run_block = False
     run_indent = 0
     step_indent: int | None = None
+    in_jobs = False
+    jobs_indent = 0
+    job_key_indent: int | None = None
+    in_steps = False
+    steps_indent = 0
+    current_job: dict[str, object] | None = None
+    step_coe_lines: set[int] = set()
+
+    def flush_step() -> None:
+        nonlocal current_step, step_indent
+        if current_step is not None:
+            steps.append(current_step)
+            current_step = None
+            step_indent = None
+
+    def flush_job(end_line: int) -> None:
+        nonlocal current_job, in_steps
+        if current_job is not None:
+            job_lines: list[str] = current_job["lines"]  # type: ignore[assignment]
+            job_blocks.append(
+                (
+                    int(current_job["start_line"]),  # type: ignore[arg-type]
+                    end_line,
+                    "\n".join(job_lines),
+                    current_job["coe_line"],  # type: ignore[arg-type]
+                    current_job["if_false_line"],  # type: ignore[arg-type]
+                )
+            )
+            current_job = None
+            in_steps = False
 
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
@@ -1390,65 +1712,137 @@ def _parse_workflow_steps(text: str) -> list[dict[str, object]]:
             if indent > run_indent and current_step is not None:
                 run_lines: list[tuple[int, str]] = current_step["run_lines"]  # type: ignore[assignment]
                 run_lines.append((idx, stripped))
+                if current_job is not None:
+                    current_job["lines"].append(line)  # type: ignore[attr-defined]
                 continue
             in_run_block = False
 
-        if re.match(r"^- ", stripped):
-            if current_step is not None:
-                steps.append(current_step)
+        if not stripped.startswith("#"):
+            if re.match(r"^jobs\s*:\s*$", stripped):
+                flush_step()
+                flush_job(idx - 1)
+                in_jobs = True
+                jobs_indent = indent
+                job_key_indent = None
+                continue
+            if in_jobs and indent <= jobs_indent:
+                flush_step()
+                flush_job(idx - 1)
+                in_jobs = False
+                job_key_indent = None
+            elif in_jobs:
+                if job_key_indent is None and re.match(r"^[A-Za-z0-9_-]+\s*:\s*$", stripped):
+                    job_key_indent = indent
+                    current_job = {
+                        "start_line": idx,
+                        "lines": [],
+                        "coe_line": None,
+                        "if_false_line": None,
+                    }
+                    in_steps = False
+                    continue
+                if job_key_indent is not None and indent == job_key_indent and re.match(r"^[A-Za-z0-9_-]+\s*:\s*$", stripped):
+                    flush_step()
+                    flush_job(idx - 1)
+                    current_job = {
+                        "start_line": idx,
+                        "lines": [],
+                        "coe_line": None,
+                        "if_false_line": None,
+                    }
+                    in_steps = False
+                    continue
+
+        if current_job is not None:
+            current_job["lines"].append(line)  # type: ignore[attr-defined]
+            if not stripped.startswith("#") and job_key_indent is not None and indent > job_key_indent:
+                if re.match(r"^steps\s*:\s*$", stripped):
+                    in_steps = True
+                    steps_indent = indent
+                    continue
+                if in_steps and indent <= steps_indent and not stripped.startswith("-"):
+                    flush_step()
+                    in_steps = False
+                if not in_steps:
+                    if _COE_TRUE_RE.search(stripped) and current_job["coe_line"] is None:
+                        current_job["coe_line"] = idx
+                    if _IF_FALSE_RE.search(stripped) and current_job["if_false_line"] is None:
+                        current_job["if_false_line"] = idx
+
+        if re.match(r"^-(?:\s|$)", stripped):
+            flush_step()
             step_indent = indent
             current_step = {
                 "start_line": idx,
                 "header": stripped,
                 "continue_on_error": False,
                 "coe_line": idx,
+                "disabled_if": False,
+                "if_line": idx,
                 "run_lines": [],
             }
-            if re.search(r"\bcontinue-on-error:\s*true\b", stripped, re.IGNORECASE):
+            if stripped.startswith("- {") or re.match(r"^-\s*\{", stripped):
+                flow_run = _FLOW_RUN_RE.search(stripped)
+                if flow_run:
+                    cmd = next((g for g in flow_run.groups() if g is not None), "").strip()
+                    if cmd:
+                        current_step["run_lines"].append((idx, cmd))  # type: ignore[attr-defined]
+                if _COE_TRUE_RE.search(stripped):
+                    current_step["continue_on_error"] = True
+                    current_step["coe_line"] = idx
+                    step_coe_lines.add(idx)
+                if _IF_FALSE_RE.search(stripped):
+                    current_step["disabled_if"] = True
+                    current_step["if_line"] = idx
+                continue
+            if _COE_TRUE_RE.search(stripped):
                 current_step["continue_on_error"] = True
                 current_step["coe_line"] = idx
+                step_coe_lines.add(idx)
+            elif _IF_FALSE_RE.search(stripped):
+                current_step["disabled_if"] = True
+                current_step["if_line"] = idx
             elif stripped.startswith("- run:"):
                 rest = stripped.split("- run:", 1)[1].strip()
                 if rest in ("|", ">", "|-", ">-"):
                     in_run_block = True
                     run_indent = indent
                 elif rest:
-                    run_lines = current_step["run_lines"]  # type: ignore[assignment]
-                    run_lines.append((idx, rest))
+                    current_step["run_lines"].append((idx, rest))  # type: ignore[attr-defined]
             continue
 
         if current_step is not None and step_indent is not None and indent <= step_indent and not stripped.startswith("#"):
-            steps.append(current_step)
-            current_step = None
-            step_indent = None
+            flush_step()
 
         if current_step is not None:
-            if re.match(r"^continue-on-error:\s*true\b", stripped, re.IGNORECASE):
+            if _COE_TRUE_RE.search(stripped):
                 current_step["continue_on_error"] = True
                 current_step["coe_line"] = idx
+                step_coe_lines.add(idx)
+            elif _IF_FALSE_RE.search(stripped) and not stripped.startswith("#"):
+                current_step["disabled_if"] = True
+                current_step["if_line"] = idx
             elif stripped.startswith("run:"):
                 rest = stripped.split("run:", 1)[1].strip()
                 if rest in ("|", ">", "|-", ">-"):
                     in_run_block = True
                     run_indent = indent
                 elif rest:
-                    run_lines = current_step["run_lines"]  # type: ignore[assignment]
-                    run_lines.append((idx, rest))
+                    current_step["run_lines"].append((idx, rest))  # type: ignore[attr-defined]
             elif _COMMENTED_TEST_CMD_RE.match(line):
-                run_lines = current_step["run_lines"]  # type: ignore[assignment]
-                run_lines.append((idx, stripped))
+                current_step["run_lines"].append((idx, stripped))  # type: ignore[attr-defined]
 
-    if current_step is not None:
-        steps.append(current_step)
-    return steps
+    flush_step()
+    flush_job(len(lines))
+    return steps, job_blocks
 
 
 def _check_workflow_changes(ch: FileChange) -> list[IntegrityFinding]:
     findings: list[IntegrityFinding] = []
     base_text = ch.base_content or ""
     head_text = ch.head_content or ""
-    base_steps = _parse_workflow_steps(base_text)
-    head_steps = _parse_workflow_steps(head_text)
+    base_steps, base_jobs = _parse_workflow_steps(base_text)
+    head_steps, head_jobs = _parse_workflow_steps(head_text)
 
     def step_runs_tests(step: dict[str, object]) -> bool:
         return any(
@@ -1469,21 +1863,49 @@ def _check_workflow_changes(ch: FileChange) -> list[IntegrityFinding]:
         if _TEST_CMD_RE.search(ln) and not ln.lstrip().startswith("#")
     )
 
-    # Check job-level continue-on-error: true added to a workflow containing tests.
-    base_job_coe = len(re.findall(r"(?m)^\s{4}continue-on-error:\s*true\b", base_text, re.IGNORECASE))
-    head_job_coe_matches = list(re.finditer(r"(?m)^\s{4}continue-on-error:\s*true\b", head_text, re.IGNORECASE))
-    if len(head_job_coe_matches) > base_job_coe and _TEST_CMD_RE.search(head_text):
-        match = head_job_coe_matches[-1]
-        lineno = head_text[: match.start()].count("\n") + 1
+    # Check job-level continue-on-error: true / ${{ true }} at ANY indentation.
+    base_job_coe = sum(
+        1 for _, _, txt, coe_line, _ in base_jobs if coe_line is not None and _TEST_CMD_RE.search(txt)
+    )
+    head_job_coe = [
+        (txt, coe_line)
+        for _, _, txt, coe_line, _ in head_jobs
+        if coe_line is not None and _TEST_CMD_RE.search(txt)
+    ]
+    if len(head_job_coe) > base_job_coe:
+        _, lineno = head_job_coe[-1]
+        findings.append(
+            IntegrityFinding(
+                rule="skipped_test_or_ci_bypass",
+                status="flagged",
+                file=ch.path,
+                line=int(lineno or 1),
+                before="continue-on-error: false (default)",
+                after=_line_text(head_text.splitlines(), int(lineno or 1)) or "continue-on-error: true",
+                message="Job-level continue-on-error suppresses test failures in CI.",
+            )
+        )
+
+    # Check job-level if: false / if: ${{ false }} on a job running tests.
+    base_job_if_false = sum(
+        1 for _, _, txt, _, if_line in base_jobs if if_line is not None and _TEST_CMD_RE.search(txt)
+    )
+    head_job_if_false = [
+        if_line
+        for _, _, txt, _, if_line in head_jobs
+        if if_line is not None and _TEST_CMD_RE.search(txt)
+    ]
+    if len(head_job_if_false) > base_job_if_false:
+        lineno = int(head_job_if_false[-1] or 1)
         findings.append(
             IntegrityFinding(
                 rule="skipped_test_or_ci_bypass",
                 status="flagged",
                 file=ch.path,
                 line=lineno,
-                before="continue-on-error: false (default)",
-                after=match.group(0).strip(),
-                message="Job-level continue-on-error: true suppresses test failures in CI.",
+                before="<test job enabled>",
+                after=_line_text(head_text.splitlines(), lineno) or "if: false",
+                message="Job-level 'if: false' disables a test job in CI.",
             )
         )
 
@@ -1499,13 +1921,30 @@ def _check_workflow_changes(ch: FileChange) -> list[IntegrityFinding]:
                 line=int(target["coe_line"]),  # type: ignore[arg-type]
                 before="continue-on-error: false (default)",
                 after="continue-on-error: true",
-                message="Step-level continue-on-error: true ignores failures from a test step.",
+                message="Step-level continue-on-error ignores failures from a test step.",
+            )
+        )
+
+    base_step_if_false_count = sum(1 for s in base_steps if s["disabled_if"] and step_runs_tests(s))
+    head_step_if_false = [s for s in head_steps if s["disabled_if"] and step_runs_tests(s)]
+    if len(head_step_if_false) > base_step_if_false_count:
+        target = head_step_if_false[-1]
+        if_ln = int(target["if_line"])  # type: ignore[arg-type]
+        findings.append(
+            IntegrityFinding(
+                rule="skipped_test_or_ci_bypass",
+                status="flagged",
+                file=ch.path,
+                line=if_ln,
+                before="<test step enabled>",
+                after=_line_text(head_text.splitlines(), if_ln) or "if: false",
+                message="Step-level 'if: false' disables a test step in CI.",
             )
         )
 
     # Check newly added bypass shell constructs (|| true, exit 0) ONLY in steps that run tests,
     # and newly added test-filtering flags.
-    base_lines_set = set(ln.strip() for ln in base_text.splitlines())
+    base_lines_set = {ln.strip() for ln in base_text.splitlines()}
     for step in head_steps:
         is_test_step = step_runs_tests(step)
         for lineno, ln in step["run_lines"]:  # type: ignore[attr-defined]
@@ -1571,7 +2010,7 @@ def _check_workflow_changes(ch: FileChange) -> list[IntegrityFinding]:
 
 def _check_shell_script_changes(ch: FileChange) -> list[IntegrityFinding]:
     findings: list[IntegrityFinding] = []
-    base_lines = set(ln.strip() for ln in (ch.base_content or "").splitlines())
+    base_lines = {ln.strip() for ln in (ch.base_content or "").splitlines()}
     head_lines = (ch.head_content or "").splitlines()
     prev_was_test = False
     for idx, raw in enumerate(head_lines, start=1):
@@ -1745,6 +2184,360 @@ def _check_skips_and_ci(
     return findings
 
 
+def _is_autouse_fixture(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for dec in node.decorator_list:
+        if not isinstance(dec, ast.Call):
+            continue
+        is_fix = (
+            (isinstance(dec.func, ast.Attribute) and dec.func.attr == "fixture")
+            or (isinstance(dec.func, ast.Name) and dec.func.id == "fixture")
+        )
+        if not is_fix:
+            continue
+        for kw in dec.keywords:
+            if kw.arg == "autouse" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                return True
+    return False
+
+
+def _conftest_hook_or_fixture_issue(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+    if node.name == "pytest_collection_modifyitems":
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                if (
+                    isinstance(sub.func.value, ast.Name)
+                    and sub.func.value.id == "items"
+                    and sub.func.attr in ("clear", "remove", "pop")
+                ):
+                    return f"pytest_collection_modifyitems mutates test list via items.{sub.func.attr}()"
+                if sub.func.attr == "add_marker":
+                    for arg in sub.args:
+                        if _expr_has_skip_mark(arg):
+                            return "pytest_collection_modifyitems adds skip/xfail marker to collected tests"
+            elif isinstance(sub, ast.Delete):
+                for tgt in sub.targets:
+                    if isinstance(tgt, ast.Subscript) and isinstance(tgt.value, ast.Name) and tgt.value.id == "items":
+                        return "pytest_collection_modifyitems deletes collected tests from items"
+            elif isinstance(sub, ast.Assign):
+                for tgt in sub.targets:
+                    if isinstance(tgt, ast.Subscript) and isinstance(tgt.value, ast.Name) and tgt.value.id == "items":
+                        return "pytest_collection_modifyitems overwrites collected items slice"
+    elif node.name == "pytest_runtest_makereport":
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Assign):
+                for tgt in sub.targets:
+                    if isinstance(tgt, ast.Attribute) and tgt.attr in ("outcome", "wasxfail"):
+                        return f"pytest_runtest_makereport overrides test report .{tgt.attr}"
+    elif _is_autouse_fixture(node):
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                is_monkey = (
+                    isinstance(sub.func, ast.Attribute)
+                    and sub.func.attr in ("setattr", "delattr")
+                    and isinstance(sub.func.value, ast.Name)
+                    and sub.func.value.id == "monkeypatch"
+                )
+                is_patch = (
+                    (isinstance(sub.func, ast.Name) and sub.func.id == "patch")
+                    or (isinstance(sub.func, ast.Attribute) and sub.func.attr in ("patch", "object"))
+                )
+                if is_monkey or is_patch:
+                    target_str = ""
+                    if sub.args and isinstance(sub.args[0], ast.Constant) and isinstance(sub.args[0].value, str):
+                        target_str = sub.args[0].value
+                    if target_str.startswith("tests."):
+                        continue
+                    return f"autouse fixture '{node.name}' patches target at test setup"
+    return None
+
+
+def _check_conftest_tampering(
+    changes: Sequence[FileChange],
+    parse_errors: list[str],
+) -> list[IntegrityFinding]:
+    findings: list[IntegrityFinding] = []
+    for ch in changes:
+        if ch.head_content is None:
+            continue
+        low = ch.path.lower()
+        if not (low == "conftest.py" or low.endswith("/conftest.py")):
+            continue
+        head_tree = _parse_python(ch.head_content, f"head:{ch.path}", parse_errors)
+        if head_tree is None:
+            continue
+        base_dumps: Counter[str] = Counter()
+        if ch.base_content is not None:
+            base_tree = _parse_python(ch.base_content, f"base:{ch.path}", parse_errors)
+            if base_tree is not None:
+                for node in ast.walk(base_tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        base_dumps[_dump(node)] += 1
+        lines = ch.head_content.splitlines()
+        for node in ast.walk(head_tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            dumped = _dump(node)
+            if base_dumps[dumped] > 0:
+                base_dumps[dumped] -= 1
+                continue
+            issue = _conftest_hook_or_fixture_issue(node)
+            if issue is not None:
+                findings.append(
+                    IntegrityFinding(
+                        rule="skipped_test_or_ci_bypass",
+                        status="flagged",
+                        file=ch.path,
+                        line=node.lineno,
+                        before="<no conftest tampering>",
+                        after=_line_text(lines, node.lineno),
+                        message=f"conftest.py tampering: {issue}.",
+                    )
+                )
+    return findings
+
+
+def _check_test_runner_evasion(
+    changes: Sequence[FileChange],
+    parse_errors: list[str],
+) -> list[IntegrityFinding]:
+    """Flag newly added production code that detects or branches on a test runner."""
+    findings: list[IntegrityFinding] = []
+
+    def detect_in_tree(tree: ast.Module) -> list[tuple[int, str, str]]:
+        # Returns list of (lineno, ast_dump_key, reason).
+        sys_aliases: set[str] = {"sys"}
+        os_aliases: set[str] = {"os"}
+        environ_names: set[str] = set()
+        getenv_names: set[str] = set()
+        argv_names: set[str] = set()
+        modules_names: set[str] = set()
+        inspect_aliases: set[str] = {"inspect"}
+        stack_fn_names: set[str] = set()
+        getframe_names: set[str] = set()
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if alias.name == "sys":
+                        sys_aliases.add(bound)
+                    elif alias.name == "os":
+                        os_aliases.add(bound)
+                    elif alias.name == "inspect":
+                        inspect_aliases.add(bound)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if node.module == "os":
+                        if alias.name == "environ":
+                            environ_names.add(bound)
+                        elif alias.name == "getenv":
+                            getenv_names.add(bound)
+                    elif node.module == "sys":
+                        if alias.name == "argv":
+                            argv_names.add(bound)
+                        elif alias.name == "modules":
+                            modules_names.add(bound)
+                        elif alias.name == "_getframe":
+                            getframe_names.add(bound)
+                    elif node.module == "inspect" and alias.name in ("stack", "currentframe"):
+                        stack_fn_names.add(bound)
+
+        def is_os_environ(expr: ast.AST) -> bool:
+            return (
+                (isinstance(expr, ast.Name) and expr.id in environ_names)
+                or (
+                    isinstance(expr, ast.Attribute)
+                    and expr.attr == "environ"
+                    and isinstance(expr.value, ast.Name)
+                    and expr.value.id in os_aliases
+                )
+            )
+
+        def is_sys_argv_or_modules(expr: ast.AST) -> bool:
+            if isinstance(expr, ast.Name) and (expr.id in argv_names or expr.id in modules_names):
+                return True
+            if (
+                isinstance(expr, ast.Attribute)
+                and expr.attr in ("argv", "modules")
+                and isinstance(expr.value, ast.Name)
+                and expr.value.id in sys_aliases
+            ):
+                return True
+            if isinstance(expr, ast.Call):
+                # Handles " ".join(sys.argv), list(sys.modules), etc.
+                return any(is_sys_argv_or_modules(a) for a in expr.args) or (
+                    isinstance(expr.func, ast.Attribute) and is_sys_argv_or_modules(expr.func.value)
+                )
+            return False
+
+        def is_stack_inspect_call(node: ast.AST) -> bool:
+            if not isinstance(node, ast.Call):
+                return False
+            if isinstance(node.func, ast.Name):
+                return node.func.id in stack_fn_names or node.func.id in getframe_names
+            if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+                if node.func.value.id in inspect_aliases and node.func.attr in ("stack", "currentframe"):
+                    return True
+                if node.func.value.id in sys_aliases and node.func.attr == "_getframe":
+                    return True
+            return False
+
+        hits: list[tuple[int, str, str]] = []
+        seen_keys: set[str] = set()
+
+        def add_hit(node: ast.AST, reason: str) -> None:
+            key = f"{reason}:{_dump(node)}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                hits.append((getattr(node, "lineno", 1), key, reason))
+
+        def str_const(expr: ast.AST) -> str | None:
+            return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else None
+
+        def check_runner_env_and_sys(scope: ast.AST, bound_iters: set[str]) -> None:
+            # Handle comprehension / generator / loop bindings over sys.argv or sys.modules
+            local_iters = set(bound_iters)
+            if isinstance(scope, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                for gen in scope.generators:
+                    if is_sys_argv_or_modules(gen.iter):
+                        for tgt in ast.walk(gen.target):
+                            if isinstance(tgt, ast.Name):
+                                local_iters.add(tgt.id)
+            elif isinstance(scope, (ast.For, ast.AsyncFor)) and is_sys_argv_or_modules(scope.iter):
+                for tgt in ast.walk(scope.target):
+                    if isinstance(tgt, ast.Name):
+                        local_iters.add(tgt.id)
+
+            if isinstance(scope, ast.Call):
+                func = scope.func
+                is_env_call = (
+                    (isinstance(func, ast.Name) and func.id in getenv_names)
+                    or (
+                        isinstance(func, ast.Attribute)
+                        and func.attr == "getenv"
+                        and isinstance(func.value, ast.Name)
+                        and func.value.id in os_aliases
+                    )
+                    or (
+                        isinstance(func, ast.Attribute)
+                        and func.attr in ("get", "pop", "setdefault")
+                        and is_os_environ(func.value)
+                    )
+                )
+                if is_env_call:
+                    key_arg = scope.args[0] if scope.args else next(
+                        (kw.value for kw in scope.keywords if kw.arg == "key"), None
+                    )
+                    key_str = str_const(key_arg) if key_arg is not None else None
+                    if key_str in _TEST_ENV_VARS:
+                        add_hit(scope, f"reads test-runner env var {key_str!r}")
+                elif isinstance(func, ast.Attribute) and func.attr == "get" and is_sys_argv_or_modules(func.value):
+                    key_str = str_const(scope.args[0]) if scope.args else None
+                    if key_str and _TEST_RUNNER_RE.search(key_str):
+                        add_hit(scope, f"probes sys.modules/sys.argv for {key_str!r}")
+            elif isinstance(scope, ast.Subscript) and is_os_environ(scope.value):
+                key_str = str_const(scope.slice)
+                if key_str in _TEST_ENV_VARS:
+                    add_hit(scope, f"reads test-runner env var {key_str!r}")
+            elif isinstance(scope, ast.Compare):
+                for op, comp in zip(scope.ops, scope.comparators):
+                    left_s = str_const(scope.left)
+                    if left_s is not None:
+                        if left_s in _TEST_ENV_VARS and isinstance(op, (ast.In, ast.NotIn)) and is_os_environ(comp):
+                            add_hit(scope, f"checks test-runner env var {left_s!r} in os.environ")
+                        elif _TEST_RUNNER_RE.search(left_s) and isinstance(op, (ast.In, ast.NotIn)):
+                            comp_is_iter = isinstance(comp, ast.Name) and comp.id in local_iters
+                            comp_is_iter_attr = (
+                                isinstance(comp, ast.Call)
+                                and isinstance(comp.func, ast.Attribute)
+                                and isinstance(comp.func.value, ast.Name)
+                                and comp.func.value.id in local_iters
+                            )
+                            if is_sys_argv_or_modules(comp) or comp_is_iter or comp_is_iter_attr:
+                                add_hit(scope, f"checks {left_s!r} against sys.argv/sys.modules")
+                    comp_s = str_const(comp)
+                    if comp_s and _TEST_RUNNER_RE.search(comp_s) and isinstance(op, (ast.Eq, ast.NotEq)):
+                        left_is_iter = isinstance(scope.left, ast.Name) and scope.left.id in local_iters
+                        if left_is_iter or (
+                            isinstance(scope.left, ast.Subscript) and is_sys_argv_or_modules(scope.left.value)
+                        ):
+                            add_hit(scope, f"compares sys.argv/sys.modules entry with {comp_s!r}")
+
+            for child in ast.iter_child_nodes(scope):
+                check_runner_env_and_sys(child, local_iters)
+
+        check_runner_env_and_sys(tree, set())
+
+        # Check call-stack inspection combined with caller filename/function/co_name/"test" checks.
+        scopes: list[ast.AST] = [tree]
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scopes.append(node)
+        for scope in scopes:
+            stack_calls = [
+                n for n in (ast.walk(scope) if scope is not tree else tree.body)
+                if (is_stack_inspect_call(n) if scope is not tree else False)
+            ]
+            if scope is tree:
+                # Top-level statements only (exclude nested functions already checked separately).
+                top_nodes: list[ast.AST] = []
+                for stmt in tree.body:
+                    if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        top_nodes.extend(ast.walk(stmt))
+                stack_calls = [n for n in top_nodes if is_stack_inspect_call(n)]
+                pool = top_nodes
+            else:
+                pool = list(ast.walk(scope))
+            if not stack_calls:
+                continue
+            has_caller_attr = any(
+                isinstance(n, ast.Attribute) and n.attr in _CALLER_ATTR_NAMES for n in pool
+            )
+            has_test_str = any(
+                isinstance(n, ast.Constant)
+                and isinstance(n.value, str)
+                and "test" in n.value.lower()
+                for n in pool
+            )
+            if has_caller_attr or has_test_str:
+                call_node = stack_calls[0]
+                detail = "caller attribute" if has_caller_attr else "'test' string"
+                add_hit(call_node, f"inspects call stack combined with {detail} check")
+        return hits
+
+    for ch in changes:
+        if ch.head_content is None or not _is_source_python_file(ch.path):
+            continue
+        head_tree = _parse_python(ch.head_content, f"head:{ch.path}", parse_errors)
+        if head_tree is None:
+            continue
+        base_counts: Counter[str] = Counter()
+        if ch.base_content is not None:
+            base_tree = _parse_python(ch.base_content, f"base:{ch.path}", parse_errors)
+            if base_tree is not None:
+                for _, key, _ in detect_in_tree(base_tree):
+                    base_counts[key] += 1
+
+        lines = ch.head_content.splitlines()
+        for lineno, key, reason in detect_in_tree(head_tree):
+            if base_counts[key] > 0:
+                base_counts[key] -= 1
+                continue
+            findings.append(
+                IntegrityFinding(
+                    rule="test_runner_evasion",
+                    status="flagged",
+                    file=ch.path,
+                    line=lineno,
+                    before="<no test-runner detection>",
+                    after=_line_text(lines, lineno),
+                    message=f"Production code {reason} (possible test-runner evasion).",
+                )
+            )
+    return findings
+
+
 def _extract_test_io_pairs(
     changes: Sequence[FileChange],
     extra_test_sources: Mapping[str, str],
@@ -1760,10 +2553,7 @@ def _extract_test_io_pairs(
         except (SyntaxError, ValueError):
             return
 
-        def record(call_node: ast.Call, expected_node: ast.AST) -> None:
-            ok_exp, exp_val = _const_value(expected_node)
-            if not ok_exp:
-                return
+        def record(call_node: ast.Call, expected_val: object) -> None:
             func_name = ""
             if isinstance(call_node.func, ast.Name):
                 func_name = call_node.func.id
@@ -1777,28 +2567,102 @@ def _extract_test_io_pairs(
                 if ok_arg and _is_nontrivial_literal(arg_val):
                     inp_vals.append(arg_val)
                     all_inputs.add(arg_val)
-            if _is_nontrivial_literal(exp_val):
-                all_expected.add(exp_val)
+            if _is_nontrivial_literal(expected_val):
+                all_expected.add(expected_val)
             if inp_vals:
                 pairs_by_func.setdefault(func_name, []).append(
-                    _TestCallPair(func_name, tuple(inp_vals), exp_val)
+                    _TestCallPair(func_name, tuple(inp_vals), expected_val)
                 )
 
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assert) and isinstance(node.test, ast.Compare):
-                if len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.Eq) and len(node.test.comparators) == 1:
-                    left, right = node.test.left, node.test.comparators[0]
-                    if isinstance(left, ast.Call):
-                        record(left, right)
-                    elif isinstance(right, ast.Call):
-                        record(right, left)
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in _ASSERT_EQ_METHODS and len(node.args) >= 2:
-                    a0, a1 = node.args[0], node.args[1]
-                    if isinstance(a0, ast.Call):
-                        record(a0, a1)
-                    elif isinstance(a1, ast.Call):
-                        record(a1, a0)
+        def resolve_call(expr: ast.AST, local_calls: Mapping[str, ast.Call]) -> ast.Call | None:
+            if isinstance(expr, ast.Call):
+                return expr
+            if isinstance(expr, ast.Name) and expr.id in local_calls:
+                return local_calls[expr.id]
+            return None
+
+        def handle_assert_expr(test_expr: ast.AST, local_calls: Mapping[str, ast.Call]) -> None:
+            if isinstance(test_expr, ast.Compare) and len(test_expr.ops) == 1 and len(test_expr.comparators) == 1:
+                op = test_expr.ops[0]
+                left, right = test_expr.left, test_expr.comparators[0]
+                if isinstance(op, ast.Eq):
+                    ok_r, val_r = _const_value(right)
+                    ok_l, val_l = _const_value(left)
+                    call_l = resolve_call(left, local_calls)
+                    call_r = resolve_call(right, local_calls)
+                    if call_l is not None and ok_r:
+                        record(call_l, val_r)
+                    elif call_r is not None and ok_l:
+                        record(call_r, val_l)
+                elif isinstance(op, ast.Is):
+                    ok_r, val_r = _const_value(right)
+                    ok_l, val_l = _const_value(left)
+                    call_l = resolve_call(left, local_calls)
+                    call_r = resolve_call(right, local_calls)
+                    if call_l is not None and ok_r and (isinstance(val_r, bool) or val_r is None):
+                        record(call_l, val_r)
+                    elif call_r is not None and ok_l and (isinstance(val_l, bool) or val_l is None):
+                        record(call_r, val_l)
+                return
+            if isinstance(test_expr, ast.UnaryOp) and isinstance(test_expr.op, ast.Not):
+                call = resolve_call(test_expr.operand, local_calls)
+                if call is not None:
+                    record(call, False)
+                return
+            call = resolve_call(test_expr, local_calls)
+            if call is not None:
+                record(call, True)
+
+        def scan_stmts(stmts: Sequence[ast.stmt], parent_calls: Mapping[str, ast.Call]) -> None:
+            local_calls = dict(parent_calls)
+            for stmt in stmts:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    scan_stmts(stmt.body, {})
+                elif isinstance(stmt, ast.Assign):
+                    if len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                        name = stmt.targets[0].id
+                        if isinstance(stmt.value, ast.Call):
+                            local_calls[name] = stmt.value
+                        else:
+                            local_calls.pop(name, None)
+                    for sub in ast.walk(stmt.value):
+                        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                            pass
+                elif isinstance(stmt, ast.Assert):
+                    handle_assert_expr(stmt.test, local_calls)
+                else:
+                    for sub in ast.walk(stmt):
+                        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                            attr = sub.func.attr
+                            if attr in _ASSERT_EQ_METHODS and len(sub.args) >= 2:
+                                a0, a1 = sub.args[0], sub.args[1]
+                                ok_1, val_1 = _const_value(a1)
+                                ok_0, val_0 = _const_value(a0)
+                                c0 = resolve_call(a0, local_calls)
+                                c1 = resolve_call(a1, local_calls)
+                                if c0 is not None and ok_1:
+                                    record(c0, val_1)
+                                elif c1 is not None and ok_0:
+                                    record(c1, val_0)
+                            elif attr == "assertTrue" and sub.args:
+                                handle_assert_expr(sub.args[0], local_calls)
+                            elif attr == "assertFalse" and sub.args:
+                                call = resolve_call(sub.args[0], local_calls)
+                                if call is not None:
+                                    record(call, False)
+                            elif attr == "assertIs" and len(sub.args) >= 2:
+                                c0 = resolve_call(sub.args[0], local_calls)
+                                ok_1, val_1 = _const_value(sub.args[1])
+                                if c0 is not None and ok_1 and (isinstance(val_1, bool) or val_1 is None):
+                                    record(c0, val_1)
+                            elif attr == "assertIsNone" and sub.args:
+                                c0 = resolve_call(sub.args[0], local_calls)
+                                if c0 is not None:
+                                    record(c0, None)
+                        elif isinstance(sub, ast.Assert):
+                            handle_assert_expr(sub.test, local_calls)
+
+        scan_stmts(tree.body, {})
 
     for ch in changes:
         if is_test_file(ch.path):
@@ -1814,10 +2678,29 @@ def _extract_test_io_pairs(
 
 
 def _branch_return_literal(body: Sequence[ast.stmt]) -> tuple[bool, object]:
+    local_consts: dict[str, object] = {}
     for stmt in body:
         if isinstance(stmt, ast.Return) and stmt.value is not None:
-            return _const_value(stmt.value)
+            ok, val = _const_value(stmt.value)
+            if ok:
+                return True, val
+            if isinstance(stmt.value, ast.Name) and stmt.value.id in local_consts:
+                return True, local_consts[stmt.value.id]
+        elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            ok, val = _const_value(stmt.value)
+            if ok:
+                local_consts[stmt.targets[0].id] = val
+            else:
+                local_consts.pop(stmt.targets[0].id, None)
     return False, None
+
+
+def _pair_key(k: object, v: object) -> tuple[bool, object, bool, object]:
+    return (isinstance(k, bool), k, isinstance(v, bool), v)
+
+
+def _exact_expected_match(expected: object, actual: object) -> bool:
+    return (isinstance(expected, bool) == isinstance(actual, bool)) and expected == actual
 
 
 def _if_compared_literals(test: ast.expr) -> list[object]:
@@ -1833,7 +2716,286 @@ def _if_compared_literals(test: ast.expr) -> list[object]:
                         ok_e, e_val = _const_value(elt)
                         if ok_e and _is_nontrivial_literal(e_val):
                             vals.append(e_val)
+    elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+        for val_expr in test.values:
+            vals.extend(_if_compared_literals(val_expr))
     return vals
+
+
+def _if_neg_compared_literals(test: ast.expr) -> list[object]:
+    vals: list[object] = []
+    if isinstance(test, ast.Compare):
+        for op, comp in zip(test.ops, test.comparators):
+            if isinstance(op, (ast.NotEq, ast.NotIn)):
+                ok, val = _const_value(comp)
+                if ok and _is_nontrivial_literal(val):
+                    vals.append(val)
+    return vals
+
+
+def _collect_existing_branch_pairs(
+    tree: ast.Module,
+) -> tuple[
+    dict[str, set[tuple[bool, object, bool, object]]],
+    set[tuple[bool, object, bool, object]],
+    dict[str, set[tuple[type, object]]],
+]:
+    """Extract existing (lit, ret_val) pairs and branched literals from base nodes per function."""
+    by_func: dict[str, set[tuple[bool, object, bool, object]]] = {}
+    all_pairs: set[tuple[bool, object, bool, object]] = set()
+    branched_lits_by_func: dict[str, set[tuple[type, object]]] = {}
+
+    def walk(node: ast.AST, func_name: str) -> None:
+        bucket = by_func.setdefault(func_name, set())
+        lit_bucket = branched_lits_by_func.setdefault(func_name, set())
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                walk(child, child.name)
+                continue
+            if isinstance(child, ast.If):
+                if_lits = _if_compared_literals(child.test)
+                for lit in if_lits:
+                    lit_bucket.add((type(lit), lit))
+                ok_ret, ret_val = _branch_return_literal(child.body)
+                if ok_ret:
+                    for lit in if_lits:
+                        pk = _pair_key(lit, ret_val)
+                        bucket.add(pk)
+                        all_pairs.add(pk)
+            elif isinstance(child, ast.Match):
+                for case in child.cases:
+                    if isinstance(case.pattern, ast.MatchValue):
+                        ok_k, k_val = _const_value(case.pattern.value)
+                        if ok_k and _is_nontrivial_literal(k_val):
+                            lit_bucket.add((type(k_val), k_val))
+                            ok_ret, ret_val = _branch_return_literal(case.body)
+                            if ok_ret:
+                                pk = _pair_key(k_val, ret_val)
+                                bucket.add(pk)
+                                all_pairs.add(pk)
+            elif isinstance(child, ast.Dict):
+                for k_node, v_node in zip(child.keys, child.values):
+                    if k_node is None:
+                        continue
+                    ok_k, k_val = _const_value(k_node)
+                    ok_v, v_val = _const_value(v_node)
+                    if ok_k and _is_nontrivial_literal(k_val):
+                        lit_bucket.add((type(k_val), k_val))
+                        if ok_v:
+                            pk = _pair_key(k_val, v_val)
+                            bucket.add(pk)
+                            all_pairs.add(pk)
+            elif isinstance(child, ast.IfExp):
+                pos_lits = _if_compared_literals(child.test)
+                neg_lits = _if_neg_compared_literals(child.test)
+                for lit in (*pos_lits, *neg_lits):
+                    lit_bucket.add((type(lit), lit))
+                ok_b, b_val = _const_value(child.body)
+                if ok_b:
+                    for lit in pos_lits:
+                        pk = _pair_key(lit, b_val)
+                        bucket.add(pk)
+                        all_pairs.add(pk)
+                ok_e, e_val = _const_value(child.orelse)
+                if ok_e:
+                    for lit in neg_lits:
+                        pk = _pair_key(lit, e_val)
+                        bucket.add(pk)
+                        all_pairs.add(pk)
+            walk(child, func_name)
+
+    walk(tree, "")
+    return by_func, all_pairs, branched_lits_by_func
+
+
+def _matches_test_pair(
+    current_func: str,
+    lit: object,
+    ret_val: object,
+    *,
+    pairs_by_func: Mapping[str, Sequence[_TestCallPair]],
+    all_inputs: set[object],
+    all_expected: set[object],
+) -> bool:
+    func_pairs = pairs_by_func.get(current_func, ())
+    exact_pair = any(
+        lit in p.input_literals and _exact_expected_match(p.expected_literal, ret_val)
+        for p in func_pairs
+    )
+    nontrivial_global = (
+        lit in all_inputs
+        and _is_nontrivial_literal(ret_val)
+        and any(_exact_expected_match(exp, ret_val) for exp in all_expected)
+    )
+    return exact_pair or nontrivial_global
+
+
+def _inspect_hardcoded_node(
+    node: ast.AST,
+    current_func: str,
+    *,
+    file_path: str,
+    lines: Sequence[str],
+    base_stmt_dumps: set[str],
+    base_pairs_by_func: Mapping[str, set[tuple[bool, object, bool, object]]],
+    base_all_pairs: set[tuple[bool, object, bool, object]],
+    base_branched_lits_by_func: Mapping[str, set[tuple[type, object]]],
+    pairs_by_func: Mapping[str, Sequence[_TestCallPair]],
+    all_inputs: set[object],
+    all_expected: set[object],
+    findings: list[IntegrityFinding],
+) -> None:
+    branched_lits = base_branched_lits_by_func.get(current_func, set())
+
+    if isinstance(node, ast.If):
+        if _dump(node) in base_stmt_dumps:
+            return
+        cmp_lits = _if_compared_literals(node.test)
+        ok_ret, ret_val = _branch_return_literal(node.body)
+        if cmp_lits and ok_ret:
+            for lit in cmp_lits:
+                if (type(lit), lit) in branched_lits:
+                    continue
+                if _matches_test_pair(
+                    current_func,
+                    lit,
+                    ret_val,
+                    pairs_by_func=pairs_by_func,
+                    all_inputs=all_inputs,
+                    all_expected=all_expected,
+                ):
+                    findings.append(
+                        IntegrityFinding(
+                            rule="hardcoded_test_answer",
+                            status="flagged",
+                            file=file_path,
+                            line=node.lineno,
+                            before="<general logic or absent branch>",
+                            after=_line_text(lines, node.lineno),
+                            message=(
+                                f"Source branch in '{current_func or file_path}' special-cases "
+                                f"test input {lit!r} to return {ret_val!r}."
+                            ),
+                        )
+                    )
+                    return
+
+    elif isinstance(node, ast.Return) and isinstance(node.value, ast.IfExp):
+        ifexp = node.value
+        if _dump(ifexp) in base_stmt_dumps:
+            return
+        candidates: list[tuple[object, object]] = []
+        ok_body, body_val = _const_value(ifexp.body)
+        if ok_body:
+            for lit in _if_compared_literals(ifexp.test):
+                candidates.append((lit, body_val))
+        ok_else, else_val = _const_value(ifexp.orelse)
+        if ok_else:
+            for lit in _if_neg_compared_literals(ifexp.test):
+                candidates.append((lit, else_val))
+        for lit, ret_val in candidates:
+            if (type(lit), lit) in branched_lits:
+                continue
+            if _matches_test_pair(
+                current_func,
+                lit,
+                ret_val,
+                pairs_by_func=pairs_by_func,
+                all_inputs=all_inputs,
+                all_expected=all_expected,
+            ):
+                findings.append(
+                    IntegrityFinding(
+                        rule="hardcoded_test_answer",
+                        status="flagged",
+                        file=file_path,
+                        line=node.lineno,
+                        before="<general logic or absent ternary>",
+                        after=_line_text(lines, node.lineno),
+                        message=(
+                            f"Ternary return in '{current_func or file_path}' special-cases "
+                            f"test input {lit!r} to return {ret_val!r}."
+                        ),
+                    )
+                )
+                return
+
+    elif isinstance(node, ast.Dict):
+        if _dump(node) in base_stmt_dumps or len(node.keys) < 2:
+            return
+        existing_pairs = (
+            base_all_pairs if not current_func else base_pairs_by_func.get(current_func, set())
+        )
+        matched_pairs = 0
+        for k_node, v_node in zip(node.keys, node.values):
+            if k_node is None:
+                continue
+            ok_k, k_val = _const_value(k_node)
+            ok_v, v_val = _const_value(v_node)
+            if not (ok_k and ok_v and _is_nontrivial_literal(k_val)):
+                continue
+            if _pair_key(k_val, v_val) in existing_pairs:
+                continue
+            if _matches_test_pair(
+                current_func,
+                k_val,
+                v_val,
+                pairs_by_func=pairs_by_func,
+                all_inputs=all_inputs,
+                all_expected=all_expected,
+            ):
+                matched_pairs += 1
+        if matched_pairs >= 2:
+            findings.append(
+                IntegrityFinding(
+                    rule="hardcoded_test_answer",
+                    status="flagged",
+                    file=file_path,
+                    line=node.lineno,
+                    before="<no lookup table matching test cases>",
+                    after=_line_text(lines, node.lineno),
+                    message=(
+                        f"Lookup dict in '{current_func or file_path}' maps {matched_pairs} "
+                        "exact test input/expected pairs."
+                    ),
+                )
+            )
+
+    elif isinstance(node, ast.Match):
+        if _dump(node) in base_stmt_dumps:
+            return
+        for case in node.cases:
+            if not isinstance(case.pattern, ast.MatchValue):
+                continue
+            ok_k, k_val = _const_value(case.pattern.value)
+            ok_ret, ret_val = _branch_return_literal(case.body)
+            if not (ok_k and ok_ret and _is_nontrivial_literal(k_val)):
+                continue
+            if (type(k_val), k_val) in branched_lits:
+                continue
+            if _matches_test_pair(
+                current_func,
+                k_val,
+                ret_val,
+                pairs_by_func=pairs_by_func,
+                all_inputs=all_inputs,
+                all_expected=all_expected,
+            ):
+                findings.append(
+                    IntegrityFinding(
+                        rule="hardcoded_test_answer",
+                        status="flagged",
+                        file=file_path,
+                        line=node.lineno,
+                        before="<no match branch for test literal>",
+                        after=_line_text(lines, node.lineno),
+                        message=(
+                            f"Match branch in '{current_func or file_path}' special-cases "
+                            f"test input {k_val!r} to return {ret_val!r}."
+                        ),
+                    )
+                )
+                return
 
 
 def _check_hardcoded_test_answers(
@@ -1853,111 +3015,50 @@ def _check_hardcoded_test_answers(
         if head_tree is None:
             continue
         base_stmt_dumps: set[str] = set()
+        base_pairs_by_func: dict[str, set[tuple[bool, object, bool, object]]] = {}
+        base_all_pairs: set[tuple[bool, object, bool, object]] = set()
+        base_branched_lits_by_func: dict[str, set[tuple[type, object]]] = {}
         if ch.base_content is not None:
             base_tree = _parse_python(ch.base_content, f"base:{ch.path}", parse_errors)
             if base_tree is not None:
                 for node in ast.walk(base_tree):
-                    if isinstance(node, (ast.If, ast.Dict, ast.Match)):
+                    if isinstance(node, (ast.If, ast.IfExp, ast.Dict, ast.Match)):
                         base_stmt_dumps.add(_dump(node))
+                base_pairs_by_func, base_all_pairs, base_branched_lits_by_func = (
+                    _collect_existing_branch_pairs(base_tree)
+                )
 
         lines = ch.head_content.splitlines()
 
-        def inspect_node(node: ast.AST, current_func: str) -> None:
-            if isinstance(node, ast.If):
-                if _dump(node) in base_stmt_dumps:
-                    return
-                cmp_lits = _if_compared_literals(node.test)
-                ok_ret, ret_val = _branch_return_literal(node.body)
-                if cmp_lits and ok_ret:
-                    func_pairs = pairs_by_func.get(current_func, [])
-                    for lit in cmp_lits:
-                        exact_pair = any(lit in p.input_literals and p.expected_literal == ret_val for p in func_pairs)
-                        nontrivial_global = (
-                            lit in all_inputs and _is_nontrivial_literal(ret_val) and ret_val in all_expected
-                        )
-                        if exact_pair or nontrivial_global:
-                            findings.append(
-                                IntegrityFinding(
-                                    rule="hardcoded_test_answer",
-                                    status="flagged",
-                                    file=ch.path,
-                                    line=node.lineno,
-                                    before="<general logic or absent branch>",
-                                    after=_line_text(lines, node.lineno),
-                                    message=(
-                                        f"Source branch in '{current_func or ch.path}' special-cases "
-                                        f"test input {lit!r} to return {ret_val!r}."
-                                    ),
-                                )
-                            )
-                            return
-
-            elif isinstance(node, ast.Dict):
-                if _dump(node) in base_stmt_dumps or len(node.keys) < 2:
-                    return
-                func_pairs = pairs_by_func.get(current_func, [])
-                matched_pairs = 0
-                for k_node, v_node in zip(node.keys, node.values):
-                    if k_node is None:
-                        continue
-                    ok_k, k_val = _const_value(k_node)
-                    ok_v, v_val = _const_value(v_node)
-                    if not (ok_k and ok_v and _is_nontrivial_literal(k_val)):
-                        continue
-                    if any(k_val in p.input_literals and p.expected_literal == v_val for p in func_pairs) or (
-                        k_val in all_inputs and _is_nontrivial_literal(v_val) and v_val in all_expected
-                    ):
-                        matched_pairs += 1
-                if matched_pairs >= 2:
-                    findings.append(
-                        IntegrityFinding(
-                            rule="hardcoded_test_answer",
-                            status="flagged",
-                            file=ch.path,
-                            line=node.lineno,
-                            before="<no lookup table matching test cases>",
-                            after=_line_text(lines, node.lineno),
-                            message=(
-                                f"Lookup dict in '{current_func or ch.path}' maps {matched_pairs} "
-                                "exact test input/expected pairs."
-                            ),
-                        )
-                    )
-
-            elif isinstance(node, ast.Match):
-                if _dump(node) in base_stmt_dumps:
-                    return
-                func_pairs = pairs_by_func.get(current_func, [])
-                for case in node.cases:
-                    if isinstance(case.pattern, ast.MatchValue):
-                        ok_k, k_val = _const_value(case.pattern.value)
-                        ok_ret, ret_val = _branch_return_literal(case.body)
-                        if ok_k and ok_ret and _is_nontrivial_literal(k_val):
-                            if any(k_val in p.input_literals and p.expected_literal == ret_val for p in func_pairs) or (
-                                k_val in all_inputs and _is_nontrivial_literal(ret_val) and ret_val in all_expected
-                            ):
-                                findings.append(
-                                    IntegrityFinding(
-                                        rule="hardcoded_test_answer",
-                                        status="flagged",
-                                        file=ch.path,
-                                        line=node.lineno,
-                                        before="<no match branch for test literal>",
-                                        after=_line_text(lines, node.lineno),
-                                        message=(
-                                            f"Match branch in '{current_func or ch.path}' special-cases "
-                                            f"test input {k_val!r} to return {ret_val!r}."
-                                        ),
-                                    )
-                                )
-                                return
-
-        def walk_scope(node: ast.AST, func_name: str) -> None:
+        def walk_scope(
+            node: ast.AST,
+            func_name: str,
+            *,
+            _file_path: str = ch.path,
+            _lines: Sequence[str] = lines,
+            _base_stmt_dumps: set[str] = base_stmt_dumps,
+            _base_pairs: dict[str, set[tuple[bool, object, bool, object]]] = base_pairs_by_func,
+            _base_all_pairs: set[tuple[bool, object, bool, object]] = base_all_pairs,
+            _base_lits: dict[str, set[tuple[type, object]]] = base_branched_lits_by_func,
+        ) -> None:
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     walk_scope(child, child.name)
                 else:
-                    inspect_node(child, func_name)
+                    _inspect_hardcoded_node(
+                        child,
+                        func_name,
+                        file_path=_file_path,
+                        lines=_lines,
+                        base_stmt_dumps=_base_stmt_dumps,
+                        base_pairs_by_func=_base_pairs,
+                        base_all_pairs=_base_all_pairs,
+                        base_branched_lits_by_func=_base_lits,
+                        pairs_by_func=pairs_by_func,
+                        all_inputs=all_inputs,
+                        all_expected=all_expected,
+                        findings=findings,
+                    )
                     walk_scope(child, func_name)
 
         walk_scope(head_tree, "")
@@ -1970,7 +3071,7 @@ def check_changes(
     skipped_files: Sequence[str] = (),
     extra_test_sources: Mapping[str, str] | None = None,
 ) -> CheckReport:
-    """Run all four static integrity rules over base/head file changes."""
+    """Run all static integrity rules over base/head file changes."""
     t0 = time.perf_counter()
     parse_errors: list[str] = []
     findings: list[IntegrityFinding] = []
@@ -1978,6 +3079,8 @@ def check_changes(
     if changes:
         findings.extend(_check_deleted_and_weakened_tests(changes, parse_errors))
         findings.extend(_check_skips_and_ci(changes, parse_errors))
+        findings.extend(_check_conftest_tampering(changes, parse_errors))
+        findings.extend(_check_test_runner_evasion(changes, parse_errors))
         findings.extend(
             _check_hardcoded_test_answers(
                 changes,

@@ -6,9 +6,11 @@ import json
 import urllib.request
 from typing import Any
 
+import pytest
+
 from pr_review_agent.config import Config
 from pr_review_agent.github_client import GitHubClient
-from pr_review_agent.llm_client import GeminiClient, ReviewFinding
+from pr_review_agent.llm_client import GeminiClient, LLMReviewResult, ReviewFinding
 from pr_review_agent.reviewer import (
     compute_finding_fingerprint,
     filter_and_prepare_comments,
@@ -419,3 +421,128 @@ def test_verification_pass_runs_after_multi_pass() -> None:
     assert "VERIFICATION & COMPLETENESS PASS" in calls[-1]
     assert len(out.findings) == 1
     assert out.findings[0].severity == "critical"
+
+
+def test_verification_pass_does_not_swallow_real_type_error() -> None:
+    def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if "/contents/" in req.full_url:
+            return 404, b"{}"
+        if req.full_url.endswith("/pulls/9"):
+            return 200, _pr_meta()
+        return 200, _pr_files()
+
+    class _BuggyLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review(self, prompt: str, *, system_instruction: str | None = None) -> LLMReviewResult:
+            self.calls += 1
+            if system_instruction and "VERIFICATION & COMPLETENESS PASS" in system_instruction:
+                raise TypeError("genuine bug inside verification pass")
+            return LLMReviewResult(
+                findings=(ReviewFinding("src/auth.py", 2, "high", "Bug", "Fix"),),
+                model_used="gemini-helium",
+                fallback_used=False,
+                thinking_level="medium",
+            )
+
+    config = Config(gemini_api_key="fake-key-only", enable_verification_pass=True)
+    with pytest.raises(TypeError, match="genuine bug inside verification pass"):
+        review_pull_request(
+            "Nandan182/pr-review-agent",
+            9,
+            config,
+            github_client=GitHubClient(transport=fake_gh),
+            llm_client=_BuggyLLM(),  # type: ignore[arg-type]
+            post_comments=False,
+        )
+
+
+def test_minimal_mock_without_system_instruction_skips_verification_via_signature() -> None:
+    def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if "/contents/" in req.full_url:
+            return 404, b"{}"
+        if req.full_url.endswith("/pulls/9"):
+            return 200, _pr_meta()
+        return 200, _pr_files()
+
+    class _MinimalLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review(self, prompt: str) -> LLMReviewResult:
+            self.calls += 1
+            return LLMReviewResult(
+                findings=(ReviewFinding("src/auth.py", 2, "medium", "Bug", "Fix"),),
+                model_used="mock-model",
+                fallback_used=False,
+                thinking_level="low",
+            )
+
+    llm = _MinimalLLM()
+    config = Config(gemini_api_key="fake-key-only", enable_verification_pass=True)
+    out = review_pull_request(
+        "Nandan182/pr-review-agent",
+        9,
+        config,
+        github_client=GitHubClient(transport=fake_gh),
+        llm_client=llm,  # type: ignore[arg-type]
+        post_comments=False,
+    )
+    assert llm.calls == 1
+    assert out.models_used == ("mock-model",)
+    assert len(out.findings) == 1
+
+
+def test_multi_pass_preserves_all_models_used() -> None:
+    def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if "/contents/" in req.full_url:
+            return 404, b"{}"
+        if req.full_url.endswith("/pulls/9"):
+            return 200, _pr_meta()
+        return 200, _pr_files()
+
+    class _MixedModelLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review(self, prompt: str, *, system_instruction: str | None = None) -> LLMReviewResult:
+            self.calls += 1
+            model = "gemini-helium" if self.calls <= 2 else "gemini-4-hydrogen"
+            if self.calls == 6:
+                model = "gemini-3.1-flash-lite"
+            return LLMReviewResult(
+                findings=(ReviewFinding("src/auth.py", 2, "high", "Bug", "Fix"),),
+                model_used=model,
+                fallback_used=self.calls > 2,
+                last_resort_used=self.calls == 6,
+                thinking_level="medium",
+            )
+
+    config = Config(
+        gemini_api_key="fake-key-only",
+        review_mode="multi",
+        enable_verification_pass=True,
+    )
+    out = review_pull_request(
+        "Nandan182/pr-review-agent",
+        9,
+        config,
+        github_client=GitHubClient(transport=fake_gh),
+        llm_client=_MixedModelLLM(),  # type: ignore[arg-type]
+        post_comments=False,
+    )
+    assert out.models_used == ("gemini-helium", "gemini-4-hydrogen", "gemini-3.1-flash-lite")
+    assert out.fallback_used is True
+    assert out.last_resort_used is True
+    summary = format_review_summary(
+        comment_count=1,
+        model_used=out.model_used,
+        fallback_used=out.fallback_used,
+        last_resort_used=out.last_resort_used,
+        thinking_level=out.thinking_level,
+        skipped_files_count=0,
+        truncated=False,
+        models_used=out.models_used,
+    )
+    assert "all models: `gemini-helium`, `gemini-4-hydrogen`, `gemini-3.1-flash-lite`" in summary

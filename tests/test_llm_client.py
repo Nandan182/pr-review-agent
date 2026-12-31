@@ -184,9 +184,11 @@ def test_total_timeout_budget_stops_fallback_chain() -> None:
         raise LLMAPIError("Timeout while calling Gemini API", is_timeout=True)
 
     cfg = _make_config(request_timeout_seconds=150, total_timeout_seconds=100)
-    with patch("pr_review_agent.llm_client.time.monotonic", side_effect=lambda: next(ticks)):
-        with pytest.raises(LLMAPIError) as exc_info:
-            GeminiClient(cfg, transport=fake_transport).review("prompt")
+    with (
+        patch("pr_review_agent.llm_client.time.monotonic", side_effect=lambda: next(ticks)),
+        pytest.raises(LLMAPIError) as exc_info,
+    ):
+        GeminiClient(cfg, transport=fake_transport).review("prompt")
 
     assert calls == 1
     assert exc_info.value.is_timeout is True
@@ -333,21 +335,27 @@ def test_default_transport_wraps_timeout_as_llm_api_error() -> None:
     req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/x:generateContent", method="POST")
     fake_opener = MagicMock()
     fake_opener.open.side_effect = TimeoutError("The read operation timed out")
-    with patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener):
-        with pytest.raises(LLMAPIError, match="Timeout") as exc_info:
-            _default_transport(req, 5)
+    with (
+        patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener),
+        pytest.raises(LLMAPIError, match="Timeout") as exc_info,
+    ):
+        _default_transport(req, 5)
     assert exc_info.value.is_timeout is True
 
     fake_opener.open.side_effect = urllib.error.URLError(TimeoutError("timed out"))
-    with patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener):
-        with pytest.raises(LLMAPIError, match="Timeout") as exc_info:
-            _default_transport(req, 5)
+    with (
+        patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener),
+        pytest.raises(LLMAPIError, match="Timeout") as exc_info,
+    ):
+        _default_transport(req, 5)
     assert exc_info.value.is_timeout is True
 
     fake_opener.open.side_effect = urllib.error.URLError("dns lookup failed")
-    with patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener):
-        with pytest.raises(LLMAPIError, match="Network error") as exc_info:
-            _default_transport(req, 5)
+    with (
+        patch("pr_review_agent.llm_client.urllib.request.build_opener", return_value=fake_opener),
+        pytest.raises(LLMAPIError, match="Network error") as exc_info,
+    ):
+        _default_transport(req, 5)
     assert exc_info.value.is_timeout is False
 
 

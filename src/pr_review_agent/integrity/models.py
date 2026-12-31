@@ -14,6 +14,7 @@ VALID_RULES: tuple[str, ...] = (
     "weakened_or_removed_assertion",
     "skipped_test_or_ci_bypass",
     "hardcoded_test_answer",
+    "test_runner_evasion",
     "llm_integrity_review",
 )
 VALID_STATUSES: tuple[str, ...] = ("flagged", "needs_review")
@@ -78,6 +79,7 @@ class CheckReport:
     llm_usage: dict[str, int] | None = None
     llm_rejected_findings: int = 0
     llm_elapsed_ms: float = 0.0
+    llm_truncated: bool = False
 
     def to_dict(self, *, extra_secrets: Sequence[str] = ()) -> dict[str, object]:
         safe_findings = [asdict(f.sanitized(extra_secrets=extra_secrets)) for f in self.findings]
@@ -94,6 +96,7 @@ class CheckReport:
             "usage": dict(self.llm_usage) if self.llm_usage is not None else None,
             "rejected_ungrounded": self.llm_rejected_findings,
             "elapsed_ms": round(self.llm_elapsed_ms, 3),
+            "truncated": self.llm_truncated,
         }
         return {
             "summary": {
@@ -104,6 +107,7 @@ class CheckReport:
                 "parse_errors": len(self.parse_errors),
                 "elapsed_ms": round(self.elapsed_ms, 3),
                 "llm_status": self.llm_status,
+                "truncated": self.llm_truncated,
                 "clean": (self.llm_status != "error") and len(self.findings) == 0,
             },
             "llm": llm_info,

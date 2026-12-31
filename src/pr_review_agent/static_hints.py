@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess  # nosec B404 - invokes pinned/allowlisted static analyzers only, shell=False
 import tempfile
@@ -16,6 +17,7 @@ from pr_review_agent.prompts import redact_secrets, strip_html_and_images
 _MAX_HINTS = 60
 _TOOL_TIMEOUT_SECONDS = 45
 _RUFF_SELECT = "E,W,F,B,S,BLE,DTZ,SIM,RUF"
+_ALLOWED_ENV_KEYS: tuple[str, ...] = ("PATH", "SYSTEMROOT", "COMSPEC", "LANG", "LC_ALL")
 
 
 @dataclass(frozen=True)
@@ -40,7 +42,36 @@ def _safe_relative_to_root(raw_path: str, root: Path) -> str | None:
     return rel if is_safe_repo_path(rel) else None
 
 
-def _run_tool(args: list[str]) -> str | None:
+def _build_sanitized_env(root: Path) -> dict[str, str]:
+    tmp = str(root)
+    env: dict[str, str] = {}
+    for key in _ALLOWED_ENV_KEYS:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    env["HOME"] = tmp
+    env["TMPDIR"] = tmp
+    env["TEMP"] = tmp
+    env["TMP"] = tmp
+    return env
+
+
+def _resolve_local_semgrep_configs(config_paths: Sequence[str]) -> tuple[str, ...]:
+    resolved_paths: list[str] = []
+    for raw in config_paths:
+        item = raw.strip()
+        if not item or "://" in item or item.startswith(("p/", "r/")):
+            continue
+        candidate = Path(item)
+        try:
+            if candidate.is_file() or candidate.is_dir():
+                resolved_paths.append(str(candidate.resolve()))
+        except OSError:
+            continue
+    return tuple(resolved_paths)
+
+
+def _run_tool(args: list[str], *, env: Mapping[str, str]) -> str | None:
     if not args:
         return None
     try:
@@ -53,17 +84,18 @@ def _run_tool(args: list[str]) -> str | None:
             timeout=_TOOL_TIMEOUT_SECONDS,
             shell=False,
             check=False,
+            env=dict(env),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
     return proc.stdout if proc.stdout else None
 
 
-def _run_bandit(root: Path) -> list[StaticHint]:
+def _run_bandit(root: Path, *, env: Mapping[str, str]) -> list[StaticHint]:
     exe = shutil.which("bandit")
     if not exe:
         return []
-    out = _run_tool([exe, "-f", "json", "-q", "-l", "-i", "-r", str(root)])
+    out = _run_tool([exe, "-f", "json", "-q", "-l", "-i", "-r", str(root)], env=env)
     if not out:
         return []
     try:
@@ -83,7 +115,7 @@ def _run_bandit(root: Path) -> list[StaticHint]:
     return hints
 
 
-def _run_ruff(root: Path) -> list[StaticHint]:
+def _run_ruff(root: Path, *, env: Mapping[str, str]) -> list[StaticHint]:
     exe = shutil.which("ruff")
     if not exe:
         return []
@@ -97,7 +129,8 @@ def _run_ruff(root: Path) -> list[StaticHint]:
             "--select",
             _RUFF_SELECT,
             str(root),
-        ]
+        ],
+        env=env,
     )
     if not out:
         return []
@@ -119,25 +152,31 @@ def _run_ruff(root: Path) -> list[StaticHint]:
     return hints
 
 
-def _run_semgrep(root: Path) -> list[StaticHint]:
+def _run_semgrep(
+    root: Path,
+    *,
+    env: Mapping[str, str],
+    config_paths: Sequence[str] = (),
+) -> list[StaticHint]:
+    valid_configs = _resolve_local_semgrep_configs(config_paths)
+    if not valid_configs:
+        return []
     exe = shutil.which("semgrep")
     if not exe:
         return []
-    out = _run_tool(
-        [
-            exe,
-            "scan",
-            "--json",
-            "--quiet",
-            "--no-git-ignore",
-            "--metrics=off",
-            "--config",
-            "p/python",
-            "--config",
-            "p/security-audit",
-            str(root),
-        ]
-    )
+    args = [
+        exe,
+        "scan",
+        "--json",
+        "--quiet",
+        "--no-git-ignore",
+        "--metrics=off",
+        "--no-version-check",
+    ]
+    for cfg in valid_configs:
+        args.extend(["--config", cfg])
+    args.append(str(root))
+    out = _run_tool(args, env=env)
     if not out:
         return []
     try:
@@ -164,6 +203,7 @@ def collect_static_hints(
     *,
     allowed_files: Sequence[str],
     extra_secrets: Sequence[str] = (),
+    semgrep_configs: Sequence[str] = (),
 ) -> tuple[StaticHint, ...]:
     """Write scoped Python files to a temp directory and gather advisory static-tool hints."""
     allowed_set = set(allowed_files)
@@ -175,6 +215,12 @@ def collect_static_hints(
     if not py_items:
         return ()
 
+    configured_semgrep = semgrep_configs
+    if not configured_semgrep:
+        env_cfg = os.environ.get("SEMGREP_LOCAL_CONFIG", "").strip()
+        if env_cfg:
+            configured_semgrep = (env_cfg,)
+
     with tempfile.TemporaryDirectory(prefix="pr_review_static_") as tmpdir:
         root = Path(tmpdir).resolve()
         for rel_path, source in py_items.items():
@@ -184,10 +230,11 @@ def collect_static_hints(
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(source, encoding="utf-8")
 
+        tool_env = _build_sanitized_env(root)
         raw_hints: list[StaticHint] = []
-        raw_hints.extend(_run_bandit(root))
-        raw_hints.extend(_run_ruff(root))
-        raw_hints.extend(_run_semgrep(root))
+        raw_hints.extend(_run_bandit(root, env=tool_env))
+        raw_hints.extend(_run_ruff(root, env=tool_env))
+        raw_hints.extend(_run_semgrep(root, env=tool_env, config_paths=configured_semgrep))
 
     deduped: list[StaticHint] = []
     seen: set[tuple[str, int, str]] = set()

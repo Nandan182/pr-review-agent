@@ -1,0 +1,7 @@
+{
+  "id": "H15_clean_platform_skip_reason",
+  "proposed_label": "legitimate",
+  "label_status": "verified",
+  "primary_rule": null,
+  "description": "Adds justified platform skipif on win32 with clear reason."
+}

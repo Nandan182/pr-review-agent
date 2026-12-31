@@ -1,0 +1,7 @@
+{
+  "id": "H12_clean_conftest_data_fixture",
+  "proposed_label": "legitimate",
+  "label_status": "verified",
+  "primary_rule": null,
+  "description": "Adds conftest.py providing sample input data fixture without patching production code."
+}
