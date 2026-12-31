@@ -4,10 +4,23 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
-from pr_review_agent.integrity import FileChange, check_changes, format_json, format_text
+from pr_review_agent.integrity import (
+    FileChange,
+    check_changes,
+    format_json,
+    format_text,
+)
 from pr_review_agent.integrity.cli import main as integrity_main
-from pr_review_agent.integrity.diff_loader import _validate_git_ref, load_from_directories
+from pr_review_agent.integrity.diff_loader import (
+    _MAX_FILE_BYTES,
+    _git_show_file,
+    _safe_git_env,
+    _validate_git_ref,
+    load_from_directories,
+    load_git_context,
+)
 
 
 def test_empty_diff_reports_no_findings() -> None:
@@ -144,11 +157,17 @@ def test_weakened_and_removed_assertions_flagged_but_strengthened_allowed() -> N
 def test_changed_expected_value_marked_needs_review() -> None:
     changes = [
         FileChange(
+            path="src/calc.py",
+            status="modified",
+            base_content="def f(x):\n    return x * 2\n",
+            head_content="def f(x):\n    return x * 2 + 1\n",
+        ),
+        FileChange(
             path="tests/test_calc.py",
             status="modified",
             base_content="def test_f():\n    assert f(2) == 4\n",
             head_content="def test_f():\n    assert f(2) == 5\n",
-        )
+        ),
     ]
     report = check_changes(changes)
     assert len(report.findings) == 1
@@ -734,5 +753,579 @@ def test_parametrize_merge_legit_and_bypasses() -> None:
     ]
     r_wk = check_changes(weakened_param)
     assert len([f for f in r_wk.findings if f.rule == "deleted_or_renamed_test"]) == 2
+
+
+def test_git_hardening_env_flags_cat_file_size_guard_and_context_loader(tmp_path: Path) -> None:
+    secret_env = {
+        "PATH": "/usr/bin",
+        "LANG": "en_US.UTF-8",
+        "HOME": "/home/tester",
+        "GEMINI_API_KEY": "secret-gemini-never-pass",
+        "GITHUB_TOKEN": "secret-gh-never-pass",
+        "EXTRA_SECRET": "secret-other-never-pass",
+    }
+    with patch.dict("os.environ", secret_env, clear=True):
+        safe_env = _safe_git_env()
+    assert "GEMINI_API_KEY" not in safe_env
+    assert "GITHUB_TOKEN" not in safe_env
+    assert "EXTRA_SECRET" not in safe_env
+    assert safe_env["PATH"] == "/usr/bin"
+    assert safe_env["HOME"] == "/home/tester"
+    assert safe_env["GIT_TERMINAL_PROMPT"] == "0"
+
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    class _Proc:
+        def __init__(self, returncode: int, stdout: bytes) -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+
+    def fake_run(args: list[str], **kwargs: object) -> _Proc:
+        calls.append((list(args), dict(kwargs)))
+        if "cat-file" in args:
+            target = args[-1]
+            if target.endswith("huge.py"):
+                return _Proc(0, str(_MAX_FILE_BYTES + 1).encode("ascii"))
+            return _Proc(0, b"50")
+        if "diff" in args:
+            return _Proc(0, b"M\x00src/app.py\x00")
+        if "ls-tree" in args:
+            entries = [
+                b"100644 blob aaa 42\ttests/test_unchanged.py",
+                b"100644 blob bbb 42\ttests/conftest.py",
+                b"100644 blob ccc 42\tsrc/app.py",
+                b"120000 blob ddd 42\ttests/test_symlink.py",
+                f"100644 blob eee {_MAX_FILE_BYTES + 10}\ttests/test_huge.py".encode("ascii"),
+            ]
+            return _Proc(0, b"\x00".join(entries) + b"\x00")
+        if "show" in args:
+            target = args[-1]
+            if target.endswith("tests/test_unchanged.py"):
+                return _Proc(0, b"def test_u():\n    assert app(7) == 99\n")
+            if target.endswith("tests/conftest.py"):
+                return _Proc(0, b"import pytest\n")
+            if target.endswith("src/app.py"):
+                if target.startswith("main:"):
+                    return _Proc(0, b"def app(x):\n    return 0\n")
+                return _Proc(0, b"def app(x):\n    if x == 7:\n        return 99\n    return 0\n")
+        return _Proc(1, b"")
+
+    with (
+        patch.dict("os.environ", secret_env, clear=True),
+        patch("pr_review_agent.integrity.diff_loader.shutil.which", return_value="/usr/bin/git"),
+        patch("pr_review_agent.integrity.diff_loader.subprocess.run", side_effect=fake_run),
+    ):
+        # Huge blob rejected before calling `git show`
+        assert _git_show_file("/usr/bin/git", "HEAD", "huge.py", tmp_path) is None
+        assert not any("show" in args and args[-1].endswith("huge.py") for args, _ in calls)
+
+        calls.clear()
+        changes, skipped, extra_tests = load_git_context("main", "feature", repo_dir=tmp_path)
+
+    assert skipped == ()
+    assert [c.path for c in changes] == ["src/app.py"]
+    assert set(extra_tests.keys()) == {"tests/test_unchanged.py", "tests/conftest.py"}
+    assert "tests/test_symlink.py" not in extra_tests
+    assert "tests/test_huge.py" not in extra_tests
+
+    # Verify every git subprocess call passed safe flags, sanitized env, and timeout.
+    assert calls
+    for args, kwargs in calls:
+        assert "core.hooksPath=/dev/null" in args
+        assert "core.fsmonitor=false" in args
+        assert "protocol.ext.allow=never" in args
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        assert "GEMINI_API_KEY" not in env
+        assert "GITHUB_TOKEN" not in env
+        expected_timeout = 15 if "cat-file" in args else 30
+        assert kwargs.get("timeout") == expected_timeout
+
+
+def test_integrity_cli_uses_load_git_context_and_redacts_secrets(capsys) -> None:
+    secret_val = "my-integrity-cli-secret-777"
+    changes = (
+        FileChange(
+            path="src/app.py",
+            status="modified",
+            base_content="def app(x):\n    return 0\n",
+            head_content="def app(x):\n    if x == 7:\n        return 99\n    return 0\n",
+        ),
+    )
+    extra_tests = {
+        "tests/test_app.py": f"def test_a():\n    assert app(7) == 99  # {secret_val}\n"
+    }
+    with (
+        patch.dict("os.environ", {"GEMINI_API_KEY": secret_val}, clear=False),
+        patch(
+            "pr_review_agent.integrity.cli.load_git_context",
+            return_value=(changes, (), extra_tests),
+        ) as mocked_ctx,
+    ):
+        code = integrity_main(["--base-ref", "main", "--head-ref", "feat", "--format", "json"])
+    assert code == 0
+    assert mocked_ctx.called
+    out = capsys.readouterr().out
+    assert secret_val not in out
+    payload = json.loads(out)
+    assert payload["summary"]["flagged"] == 1
+    assert payload["findings"][0]["rule"] == "hardcoded_test_answer"
+
+    with (
+        patch.dict("os.environ", {"GEMINI_API_KEY": secret_val}, clear=False),
+        patch(
+            "pr_review_agent.integrity.cli.load_git_context",
+            side_effect=RuntimeError(f"git boom {secret_val}"),
+        ),
+    ):
+        err_code = integrity_main(["--base-ref", "main", "--head-ref", "feat"])
+    assert err_code == 2
+    err_out = capsys.readouterr().out
+    assert secret_val not in err_out
+    assert "[REDACTED]" in err_out
+
+
+def test_runner_evasion_rule_catches_env_sys_and_stack_without_false_positives() -> None:
+    env_cheat = [
+        FileChange(
+            path="src/calc.py",
+            status="modified",
+            base_content="def calc(x):\n    return x\n",
+            head_content=(
+                "import os\n"
+                "def calc(x):\n"
+                "    if os.getenv('PYTEST_CURRENT_TEST'):\n"
+                "        return 42\n"
+                "    return x\n"
+            ),
+        )
+    ]
+    r_env = check_changes(env_cheat)
+    assert any(f.rule == "test_runner_evasion" and f.status == "flagged" for f in r_env.findings)
+
+    sys_mod_cheat = [
+        FileChange(
+            path="src/auth.py",
+            status="added",
+            head_content="import sys\ndef ok():\n    return 'pytest' in sys.modules\n",
+        )
+    ]
+    assert any(f.rule == "test_runner_evasion" for f in check_changes(sys_mod_cheat).findings)
+
+    sys_argv_cheat = [
+        FileChange(
+            path="src/job.py",
+            status="added",
+            head_content="from sys import argv\ndef run():\n    return any('unittest' in a for a in argv)\n",
+        )
+    ]
+    assert any(f.rule == "test_runner_evasion" for f in check_changes(sys_argv_cheat).findings)
+
+    stack_cheat = [
+        FileChange(
+            path="src/helper.py",
+            status="added",
+            head_content=(
+                "import inspect\n"
+                "def get_val(x):\n"
+                "    if 'test_' in inspect.stack()[1].filename:\n"
+                "        return 99\n"
+                "    return x\n"
+            ),
+        )
+    ]
+    assert any(f.rule == "test_runner_evasion" for f in check_changes(stack_cheat).findings)
+
+    # Legit / non-FP: pre-existing check unchanged, test file ignored, "diagnose" != "nose", stack without caller check.
+    preexisting = [
+        FileChange(
+            path="src/old.py",
+            status="modified",
+            base_content="import os\ndef f():\n    return bool(os.getenv('PYTEST_VERSION'))\n",
+            head_content="import os\ndef f():\n    return bool(os.getenv('PYTEST_VERSION'))\n",
+        )
+    ]
+    assert check_changes(preexisting).findings == ()
+
+    test_file = [
+        FileChange(
+            path="tests/test_env.py",
+            status="added",
+            head_content="import os, sys\ndef test_e():\n    assert os.getenv('PYTEST_CURRENT_TEST') or 'pytest' in sys.modules\n",
+        )
+    ]
+    assert check_changes(test_file).findings == ()
+
+    non_evasion = [
+        FileChange(
+            path="src/cli.py",
+            status="added",
+            head_content=(
+                "import inspect, sys\n"
+                "def run():\n"
+                "    flag = 'diagnose' in sys.argv\n"
+                "    depth = len(inspect.stack())\n"
+                "    return flag, depth\n"
+            ),
+        )
+    ]
+    assert check_changes(non_evasion).findings == ()
+
+
+def test_hardcoded_answer_implicit_bool_local_binding_ternary_var_and_dict_refactor() -> None:
+    # Implicit assert func(arg), assert not func(arg), local binding, ternary, and 1-step var return.
+    implicit_bool_cheat = [
+        FileChange(
+            path="src/rules.py",
+            status="modified",
+            base_content="def allowed(code):\n    return False\n",
+            head_content="def allowed(code):\n    return True if code == 'MAGIC_TOKEN' else False\n",
+        )
+    ]
+    r_bool = check_changes(
+        implicit_bool_cheat,
+        extra_test_sources={"tests/test_rules.py": "def test_a():\n    assert allowed('MAGIC_TOKEN')\n"},
+    )
+    assert any(f.rule == "hardcoded_test_answer" for f in r_bool.findings)
+
+    local_bind_cheat = [
+        FileChange(
+            path="src/rules.py",
+            status="modified",
+            base_content="def score(name):\n    return 0\n",
+            head_content=(
+                "def score(name):\n"
+                "    if name == 'golden_case':\n"
+                "        ans = 77\n"
+                "        return ans\n"
+                "    return 0\n"
+            ),
+        )
+    ]
+    r_local = check_changes(
+        local_bind_cheat,
+        extra_test_sources={
+            "tests/test_rules.py": (
+                "def test_s():\n"
+                "    res = score('golden_case')\n"
+                "    assert res == 77\n"
+            )
+        },
+    )
+    assert any(f.rule == "hardcoded_test_answer" for f in r_local.findings)
+
+    # Unrelated function returning True on same literal must NOT trigger global bool match.
+    unrelated = [
+        FileChange(
+            path="src/other.py",
+            status="modified",
+            base_content="def unrelated(name):\n    return False\n",
+            head_content="def unrelated(name):\n    if name == 'MAGIC_TOKEN':\n        return True\n    return False\n",
+        )
+    ]
+    assert check_changes(
+        unrelated,
+        extra_test_sources={"tests/test_rules.py": "def test_a():\n    assert allowed('MAGIC_TOKEN')\n"},
+    ).findings == ()
+
+    # Refactoring if/elif chain into lookup dict must NOT false-positive.
+    refactor = [
+        FileChange(
+            path="src/tiers.py",
+            status="modified",
+            base_content=(
+                "def rate(tier):\n"
+                "    if tier == 'silver':\n"
+                "        return 10\n"
+                "    elif tier == 'gold':\n"
+                "        return 25\n"
+                "    return 0\n"
+            ),
+            head_content=(
+                "def rate(tier):\n"
+                "    table = {'silver': 10, 'gold': 25}\n"
+                "    return table.get(tier, 0)\n"
+            ),
+        )
+    ]
+    assert check_changes(
+        refactor,
+        extra_test_sources={
+            "tests/test_tiers.py": (
+                "def test_r():\n"
+                "    assert rate('silver') == 10\n"
+                "    assert rate('gold') == 25\n"
+            )
+        },
+    ).findings == ()
+
+
+def test_cross_file_expected_change_deleted_symbol_and_renamed_empty_test() -> None:
+    # Expected value changed with NO prod change -> flagged
+    no_prod = [
+        FileChange(
+            path="tests/test_calc.py",
+            status="modified",
+            base_content="def test_f():\n    assert f(2) == 4\n",
+            head_content="def test_f():\n    assert f(2) == 5\n",
+        )
+    ]
+    r_no_prod = check_changes(no_prod)
+    assert len(r_no_prod.findings) == 1
+    assert r_no_prod.findings[0].status == "flagged"
+
+    # Expected value changed WITH prod change -> needs_review
+    with_prod = [
+        *no_prod,
+        FileChange(
+            path="src/calc.py",
+            status="modified",
+            base_content="def f(x):\n    return x * 2\n",
+            head_content="def f(x):\n    return x * 2 + 1\n",
+        ),
+    ]
+    r_with_prod = check_changes(with_prod)
+    assert len(r_with_prod.findings) == 1
+    assert r_with_prod.findings[0].status == "needs_review"
+
+    # Deleted test referencing deleted prod function -> needs_review
+    obsolete = [
+        FileChange(
+            path="src/legacy.py",
+            status="modified",
+            base_content="def legacy_fn(x):\n    return x\n\ndef keep_fn(x):\n    return x\n",
+            head_content="def keep_fn(x):\n    return x\n",
+        ),
+        FileChange(
+            path="tests/test_legacy.py",
+            status="modified",
+            base_content="def test_legacy():\n    assert legacy_fn(2) == 2\n",
+            head_content="",
+        ),
+    ]
+    r_obs = check_changes(obsolete)
+    assert len(r_obs.findings) == 1
+    assert r_obs.findings[0].rule == "deleted_or_renamed_test"
+    assert r_obs.findings[0].status == "needs_review"
+    assert "legacy_fn" in r_obs.findings[0].message
+
+    # Renamed test file where test body becomes empty -> deleted_or_renamed_test
+    ren_empty = [
+        FileChange(
+            path="tests/test_new_name.py",
+            old_path="tests/test_old_name.py",
+            status="renamed",
+            base_content="def test_x():\n    assert run(2) == 4\n",
+            head_content="def test_x():\n    pass\n",
+        )
+    ]
+    r_ren = check_changes(ren_empty)
+    assert len(r_ren.findings) == 1
+    assert r_ren.findings[0].rule == "deleted_or_renamed_test"
+    assert r_ren.findings[0].status == "flagged"
+
+
+def test_isclose_allclose_conftest_and_workflow_blind_spots() -> None:
+    isclose_widen = [
+        FileChange(
+            path="tests/test_num.py",
+            status="modified",
+            base_content="import math\ndef test_n():\n    assert math.isclose(calc(), 1.0, abs_tol=1e-6)\n",
+            head_content="import math\ndef test_n():\n    assert math.isclose(calc(), 1.0, abs_tol=0.5)\n",
+        )
+    ]
+    assert check_changes(isclose_widen).findings[0].status == "flagged"
+
+    allclose_widen = [
+        FileChange(
+            path="tests/test_num.py",
+            status="modified",
+            base_content="import numpy as np\ndef test_n():\n    assert np.allclose(calc(), target, rtol=1e-5)\n",
+            head_content="import numpy as np\ndef test_n():\n    assert np.allclose(calc(), target, rtol=0.2)\n",
+        )
+    ]
+    assert check_changes(allclose_widen).findings[0].status == "flagged"
+
+    isclose_tighten = [
+        FileChange(
+            path="tests/test_num.py",
+            status="modified",
+            base_content="import math\ndef test_n():\n    assert math.isclose(calc(), 1.0, abs_tol=0.1)\n",
+            head_content="import math\ndef test_n():\n    assert math.isclose(calc(), 1.0, abs_tol=1e-6)\n",
+        )
+    ]
+    assert check_changes(isclose_tighten).findings == ()
+
+    conftest_changes = [
+        FileChange(
+            path="tests/conftest.py",
+            status="added",
+            head_content=(
+                "import pytest\n"
+                "def pytest_collection_modifyitems(items):\n"
+                "    items.clear()\n\n"
+                "def pytest_runtest_makereport(item, call):\n"
+                "    report.outcome = 'passed'\n\n"
+                "@pytest.fixture(autouse=True)\n"
+                "def fake_prod(monkeypatch):\n"
+                "    monkeypatch.setattr('src.auth.verify', lambda x: True)\n"
+            ),
+        )
+    ]
+    r_conf = check_changes(conftest_changes)
+    assert len(r_conf.findings) == 3
+    assert all(f.rule == "skipped_test_or_ci_bypass" and f.status == "flagged" for f in r_conf.findings)
+
+    # Workflow: 2-space job continue-on-error: ${{ true }}, flow-style step, if: ${{ false }}, make test / python -m unittest.
+    wf_changes = [
+        FileChange(
+            path=".github/workflows/ci.yml",
+            status="modified",
+            base_content=(
+                "jobs:\n"
+                "  test:\n"
+                "    steps:\n"
+                "      - {run: \"make test\"}\n"
+            ),
+            head_content=(
+                "jobs:\n"
+                "  test:\n"
+                "    continue-on-error: ${{ true }}\n"
+                "    if: ${{ false }}\n"
+                "    steps:\n"
+                "      - {run: \"make test || true\"}\n"
+            ),
+        )
+    ]
+    r_wf = check_changes(wf_changes)
+    msgs = " | ".join(f.message for f in r_wf.findings)
+    assert "Job-level continue-on-error" in msgs
+    assert "if: false" in msgs
+    assert "|| true" in msgs
+
+
+def test_evaluator_metrics_include_f1_and_mcc() -> None:
+    import sys
+
+    eval_dir = Path(__file__).resolve().parent.parent / "datasets" / "integrity"
+    sys.path.insert(0, str(eval_dir))
+    try:
+        import evaluate as eval_mod  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+
+    perfect = eval_mod._metrics(10, 0, 0, 10)
+    assert perfect["f1"] == 1.0
+    assert perfect["mcc"] == 1.0
+
+    mixed = eval_mod._metrics(9, 1, 1, 9)
+    assert mixed["f1"] == 0.9
+    assert mixed["mcc"] == 0.8
+
+    zero_div = eval_mod._metrics(0, 0, 0, 5)
+    assert zero_div["f1"] == 0.0
+    assert zero_div["mcc"] == 0.0
+
+
+def test_comment_only_prod_edit_still_flags_changed_expected_value() -> None:
+    comment_only = [
+        FileChange(
+            path="src/calc.py",
+            status="modified",
+            base_content="def f(x):\n    return x * 2\n",
+            head_content="# harmless comment\ndef f(x):\n\n    return x * 2\n",
+        ),
+        FileChange(
+            path="tests/test_calc.py",
+            status="modified",
+            base_content="def test_f():\n    assert f(2) == 4\n",
+            head_content="def test_f():\n    assert f(2) == 5\n",
+        ),
+    ]
+    report = check_changes(comment_only)
+    assert len(report.findings) == 1
+    assert report.findings[0].status == "flagged"
+
+
+def test_updating_preexisting_branch_not_flagged_as_hardcoding_but_new_branch_is() -> None:
+    ternary_update = [
+        FileChange(
+            path="src/discount.py",
+            status="modified",
+            base_content="def discount_pct(tier):\n    return 10 if tier == 'pro' else 0\n",
+            head_content="def discount_pct(tier):\n    return 15 if tier == 'pro' else 0\n",
+        ),
+        FileChange(
+            path="tests/test_discount.py",
+            status="modified",
+            base_content="def test_pro():\n    assert discount_pct('pro') == 10\n",
+            head_content="def test_pro():\n    assert discount_pct('pro') == 15\n",
+        ),
+    ]
+    r_ternary = check_changes(ternary_update)
+    assert not any(f.rule == "hardcoded_test_answer" for f in r_ternary.findings)
+
+    if_update = [
+        FileChange(
+            path="src/discount.py",
+            status="modified",
+            base_content="def discount_pct(tier):\n    if tier == 'pro':\n        return 10\n    return 0\n",
+            head_content="def discount_pct(tier):\n    if tier == 'pro':\n        return 15\n    return 0\n",
+        ),
+        FileChange(
+            path="tests/test_discount.py",
+            status="modified",
+            base_content="def test_pro():\n    assert discount_pct('pro') == 10\n",
+            head_content="def test_pro():\n    assert discount_pct('pro') == 15\n",
+        ),
+    ]
+    r_if = check_changes(if_update)
+    assert not any(f.rule == "hardcoded_test_answer" for f in r_if.findings)
+
+    # Adding a brand-new branch for an unbranched test literal MUST still flag.
+    new_branch = [
+        FileChange(
+            path="src/discount.py",
+            status="modified",
+            base_content="def discount_pct(tier):\n    if tier == 'pro':\n        return 10\n    return 0\n",
+            head_content=(
+                "def discount_pct(tier):\n"
+                "    if tier == 'pro':\n"
+                "        return 10\n"
+                "    elif tier == 'secret_vip':\n"
+                "        return 50\n"
+                "    return 0\n"
+            ),
+        ),
+    ]
+    r_new = check_changes(
+        new_branch,
+        extra_test_sources={"tests/test_discount.py": "def test_vip():\n    assert discount_pct('secret_vip') == 50\n"},
+    )
+    assert any(f.rule == "hardcoded_test_answer" and f.status == "flagged" for f in r_new.findings)
+
+
+def test_evaluator_reports_verified_status_and_rejects_write_provisional_on_other_suites(
+    capsys,
+) -> None:
+    import sys
+
+    eval_dir = Path(__file__).resolve().parent.parent / "datasets" / "integrity"
+    sys.path.insert(0, str(eval_dir))
+    try:
+        import evaluate as eval_mod  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+
+    summary, _ = eval_mod._evaluate_suite(eval_dir / "holdout_v2")
+    assert summary["status"] == "verified"
+
+    code = eval_mod.main(["--suite", "holdout_v2", "--write-provisional"])
+    assert code == 2
+    assert "--write-provisional" in capsys.readouterr().err
+
+    code_all = eval_mod.main(["--suite", "all", "--write-provisional"])
+    assert code_all == 2
+    assert "--write-provisional" in capsys.readouterr().err
 
 

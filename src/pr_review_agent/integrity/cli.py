@@ -8,10 +8,14 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from pr_review_agent.config import Config, ConfigError
-from pr_review_agent.integrity.diff_loader import load_directory_context, load_from_git
+from pr_review_agent.integrity.diff_loader import (
+    load_directory_context,
+    load_git_context,
+)
 from pr_review_agent.integrity.llm_stage import run_llm_integrity_stage
 from pr_review_agent.integrity.models import CheckReport, format_json, format_text
 from pr_review_agent.integrity.rules import check_changes
+from pr_review_agent.prompts import redact_secrets
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -59,6 +63,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Error: specify either --base-dir/--head-dir OR --base-ref/--head-ref.")
         return 2
 
+    extra_secrets = tuple(
+        s for s in (os.environ.get("GEMINI_API_KEY", ""), os.environ.get("GITHUB_TOKEN", "")) if s
+    )
     extra_tests: dict[str, str] = {}
     try:
         if has_dirs:
@@ -70,9 +77,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not args.base_ref or not args.head_ref:
                 print("Error: both --base-ref and --head-ref are required.")
                 return 2
-            changes, skipped = load_from_git(args.base_ref, args.head_ref, repo_dir=args.repo_dir)
+            changes, skipped, extra_tests = load_git_context(
+                args.base_ref,
+                args.head_ref,
+                repo_dir=args.repo_dir,
+            )
     except (OSError, RuntimeError, ValueError) as exc:
-        print(f"Error: {exc}")
+        print(f"Error: {redact_secrets(str(exc), extra_secrets=extra_secrets)}")
         return 2
 
     report = check_changes(changes, skipped_files=skipped, extra_test_sources=extra_tests)
@@ -89,7 +100,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             config = Config.from_env(env)
         except ConfigError as exc:
-            print(f"Error: {exc}")
+            print(f"Error: {redact_secrets(str(exc), extra_secrets=extra_secrets)}")
             return 2
 
         llm_res = run_llm_integrity_stage(
@@ -114,9 +125,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             llm_usage=llm_res.usage,
             llm_rejected_findings=llm_res.rejected_count,
             llm_elapsed_ms=llm_res.elapsed_ms,
+            llm_truncated=llm_res.truncated,
         )
 
     rendered = format_json(report) if args.format == "json" else format_text(report)
+    rendered = redact_secrets(rendered, extra_secrets=extra_secrets)
 
     if args.output is not None:
         args.output.write_text(rendered + "\n", encoding="utf-8")

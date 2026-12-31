@@ -18,9 +18,46 @@ from typing import Any
 
 from pr_review_agent.config import Config
 from pr_review_agent.github_client import PullRequestMetadata
-from pr_review_agent.llm_client import GeminiClient, LLMAPIError, LLMValidationError
+from pr_review_agent.llm_client import (
+    FINDINGS_RESPONSE_SCHEMA,
+    GeminiClient,
+    LLMAPIError,
+    LLMValidationError,
+)
 from pr_review_agent.prompts import contains_secret
 from pr_review_agent.reviewer import review_pull_request
+
+_SAFE_GIT_ENV_KEYS: tuple[str, ...] = ("PATH", "SYSTEMROOT", "COMSPEC", "LANG", "LC_ALL", "HOME")
+_SAFE_GIT_FLAGS: tuple[str, ...] = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "protocol.ext.allow=never",
+)
+_GIT_TIMEOUT_SECONDS = 30
+_STATUS_MAP: dict[str, str] = {
+    "A": "added",
+    "M": "modified",
+    "D": "deleted",
+    "R": "renamed",
+    "C": "added",
+}
+
+
+def _safe_git_env() -> dict[str, str]:
+    env: dict[str, str] = {}
+    for key in _SAFE_GIT_ENV_KEYS:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _git_cmd(git_bin: str, *args: str) -> list[str]:
+    return [git_bin, *_SAFE_GIT_FLAGS, *args]
 
 
 class _CountingGeminiClient(GeminiClient):
@@ -38,15 +75,22 @@ class _CountingGeminiClient(GeminiClient):
         *,
         timeout_seconds: int | None = None,
         system_instruction: str | None = None,
+        response_schema: dict[str, Any] = FINDINGS_RESPONSE_SCHEMA,
     ) -> tuple[int, bytes]:
         self.api_calls += 1
         if system_instruction is None:
-            return super()._call_model(model, prompt, timeout_seconds=timeout_seconds)
+            return super()._call_model(
+                model,
+                prompt,
+                timeout_seconds=timeout_seconds,
+                response_schema=response_schema,
+            )
         return super()._call_model(
             model,
             prompt,
             timeout_seconds=timeout_seconds,
             system_instruction=system_instruction,
+            response_schema=response_schema,
         )
 
     def review(
@@ -151,11 +195,14 @@ def _git_head_sha() -> str:
         return "unknown"
     try:
         return subprocess.check_output(
-            [git_bin, "rev-parse", "--short", "HEAD"],
+            _git_cmd(git_bin, "rev-parse", "--short", "HEAD"),
             text=True,
             encoding="utf-8",
+            env=_safe_git_env(),
+            timeout=_GIT_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL,
         ).strip()
-    except subprocess.SubprocessError:
+    except (subprocess.SubprocessError, OSError):
         return "unknown"
 
 
@@ -167,23 +214,48 @@ def _git_files_for_branch(base_ref: str, branch: str) -> list[dict[str, Any]]:
     git_bin = shutil.which("git")
     if not git_bin:
         raise RuntimeError("git executable not found on PATH")
-    names = subprocess.check_output(
-        [git_bin, "diff", "--name-only", f"{base_ref}...{branch}"],
-        text=True,
-        encoding="utf-8",
-    ).splitlines()
+    git_env = _safe_git_env()
+    raw_status = subprocess.check_output(
+        _git_cmd(git_bin, "diff", "--name-status", "-z", f"{base_ref}...{branch}"),
+        env=git_env,
+        timeout=_GIT_TIMEOUT_SECONDS,
+        stdin=subprocess.DEVNULL,
+    )
+    tokens = [tok.decode("utf-8", errors="replace") for tok in raw_status.split(b"\x00") if tok]
     entries: list[dict[str, Any]] = []
-    for name in names:
+    idx = 0
+    while idx < len(tokens):
+        code = tokens[idx][:1]
+        idx += 1
+        old_name: str | None = None
+        if code in ("R", "C") and idx + 1 < len(tokens):
+            old_name = tokens[idx]
+            name = tokens[idx + 1]
+            idx += 2
+        elif idx < len(tokens):
+            name = tokens[idx]
+            idx += 1
+        else:
+            break
+        status = _STATUS_MAP.get(code, "modified")
+        diff_args = (
+            ("diff", "-M", "-C", "-U3", "--no-color", f"{base_ref}...{branch}", "--", old_name, name)
+            if old_name is not None
+            else ("diff", "-U3", "--no-color", f"{base_ref}...{branch}", "--", name)
+        )
         diff_text = subprocess.check_output(
-            [git_bin, "diff", "-U3", "--no-color", f"{base_ref}...{branch}", "--", name],
+            _git_cmd(git_bin, *diff_args),
             text=True,
             encoding="utf-8",
+            env=git_env,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL,
         )
         # Extract unified hunks starting from first @@ line (matching GitHub API patch field).
         lines = diff_text.splitlines()
         hunk_start = next((i for i, ln in enumerate(lines) if ln.startswith("@@ ")), None)
         patch = "\n".join(lines[hunk_start:]) if hunk_start is not None else ""
-        entries.append({"filename": name, "status": "added", "patch": patch})
+        entries.append({"filename": name, "status": status, "patch": patch})
     return entries
 
 
@@ -193,19 +265,23 @@ def _git_file_contents_for_branch(branch: str, paths: list[str]) -> dict[str, st
     git_bin = shutil.which("git")
     if not git_bin:
         return {}
+    git_env = _safe_git_env()
     contents: dict[str, str] = {}
     for rel_path in paths:
         if ".." in rel_path.split("/") or rel_path.startswith("/") or "\\" in rel_path:
             continue
         try:
             text = subprocess.check_output(
-                [git_bin, "show", f"{branch}:{rel_path}"],
+                _git_cmd(git_bin, "show", f"{branch}:{rel_path}"),
                 text=True,
                 encoding="utf-8",
                 stderr=subprocess.DEVNULL,
+                env=git_env,
+                timeout=_GIT_TIMEOUT_SECONDS,
+                stdin=subprocess.DEVNULL,
             )
             contents[rel_path] = text
-        except subprocess.SubprocessError:
+        except (subprocess.SubprocessError, OSError):
             continue
     return contents
 
@@ -241,11 +317,21 @@ def _score_pr(
 
     for bug in pr_spec["bugs"]:
         kws = [k.lower() for k in bug["keywords"]]
+        line_range = bug.get("line_range")
+        forbidden = [s.lower() for s in bug.get("must_not_contain", ())]
         matched_idx = None
         for idx, f in enumerate(findings):
+            if idx in used_indices:
+                continue
             if f["file"] != bug["file"]:
                 continue
+            if isinstance(line_range, (list, tuple)) and len(line_range) == 2:
+                lo, hi = int(line_range[0]), int(line_range[1])
+                if not (lo <= int(f["line"]) <= hi):
+                    continue
             hay = f"{f['issue']} {f['fix']}".lower()
+            if forbidden and any(bad in hay for bad in forbidden):
+                continue
             if any(kw in hay for kw in kws):
                 matched_idx = idx
                 break
@@ -256,7 +342,29 @@ def _score_pr(
             misses.append({"bug": bug["id"], "category": bug["category"], "file": bug["file"], "summary": bug["summary"]})
 
     unmatched = [findings[i] for i in range(len(findings)) if i not in used_indices]
-    return {"hits": hits, "misses": misses, "unmatched_findings": unmatched}
+    clean_control_fp = 0
+    clean_controls = pr_spec.get("clean_controls") or []
+    for ctrl in clean_controls:
+        if not isinstance(ctrl, dict):
+            continue
+        ctrl_file = ctrl.get("file")
+        ctrl_range = ctrl.get("line_range")
+        for f in unmatched:
+            if f["file"] != ctrl_file:
+                continue
+            if isinstance(ctrl_range, (list, tuple)) and len(ctrl_range) == 2:
+                if int(ctrl_range[0]) <= int(f["line"]) <= int(ctrl_range[1]):
+                    clean_control_fp += 1
+                    break
+            else:
+                clean_control_fp += 1
+                break
+    return {
+        "hits": hits,
+        "misses": misses,
+        "unmatched_findings": unmatched,
+        "clean_control_fp": clean_control_fp,
+    }
 
 
 def _call_with_backoff(
@@ -388,6 +496,10 @@ def main() -> int:
             "hits": 0,
             "misses": 0,
             "unmatched": 0,
+            "recall": 0.0,
+            "precision_proxy": 0.0,
+            "f1_proxy": 0.0,
+            "clean_control_fp": 0,
             "api_calls": 0,
             "elapsed_s": 0.0,
             "secret_leaks": 0,
@@ -480,6 +592,7 @@ def main() -> int:
         report["totals"]["hits"] += hit_count
         report["totals"]["misses"] += miss_count
         report["totals"]["unmatched"] += unmatched_count
+        report["totals"]["clean_control_fp"] += int(scored.get("clean_control_fp", 0))
         report["totals"]["api_calls"] += api_calls
         report["totals"]["elapsed_s"] = round(report["totals"]["elapsed_s"] + elapsed_s, 1)
         report["totals"]["secret_leaks"] += secret_leaks
@@ -505,6 +618,20 @@ def main() -> int:
             f"secret_leaks={secret_leaks} html_leaks={html_leaks}",
             flush=True,
         )
+
+    t_bugs = report["totals"]["bugs"]
+    t_hits = report["totals"]["hits"]
+    t_unmatched = report["totals"]["unmatched"]
+    recall = (t_hits / t_bugs) if t_bugs else 0.0
+    precision_proxy = (t_hits / (t_hits + t_unmatched)) if (t_hits + t_unmatched) else 0.0
+    f1_proxy = (
+        (2 * precision_proxy * recall / (precision_proxy + recall))
+        if (precision_proxy + recall)
+        else 0.0
+    )
+    report["totals"]["recall"] = round(recall, 4)
+    report["totals"]["precision_proxy"] = round(precision_proxy, 4)
+    report["totals"]["f1_proxy"] = round(f1_proxy, 4)
 
     out_json = Path(f"{args.out_prefix}.json")
     out_log = Path(f"{args.out_prefix}.log")

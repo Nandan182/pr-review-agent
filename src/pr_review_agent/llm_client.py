@@ -13,7 +13,11 @@ from typing import Any
 
 from pr_review_agent.config import Config
 from pr_review_agent.diff_parser import is_safe_repo_path
-from pr_review_agent.prompts import SYSTEM_INSTRUCTION, redact_secrets, strip_html_and_images
+from pr_review_agent.prompts import (
+    SYSTEM_INSTRUCTION,
+    redact_secrets,
+    strip_html_and_images,
+)
 
 VALID_SEVERITIES: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
 FALLBACK_STATUS_CODES: frozenset[int] = frozenset({429, 503})

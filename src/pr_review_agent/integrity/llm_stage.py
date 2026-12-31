@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 import secrets
 import time
 from collections.abc import Mapping, Sequence
@@ -22,7 +23,11 @@ from pr_review_agent.diff_parser import is_safe_repo_path
 from pr_review_agent.integrity.models import FileChange, IntegrityFinding
 from pr_review_agent.integrity.rules import is_test_or_conftest_file
 from pr_review_agent.llm_client import GeminiClient, LLMAPIError, LLMValidationError
-from pr_review_agent.prompts import contains_secret, redact_secrets, strip_html_and_images
+from pr_review_agent.prompts import (
+    contains_secret,
+    redact_secrets,
+    strip_html_and_images,
+)
 
 VALID_CONFIDENCES: tuple[str, ...] = ("high", "medium", "low")
 _REQUIRED_KEYS: frozenset[str] = frozenset({"file", "line", "evidence", "reason", "confidence"})
@@ -32,6 +37,11 @@ _MAX_FINDINGS = 50
 _MAX_TEXT_LEN = 1_500
 _LINE_WINDOW_BEFORE = 3
 _LINE_WINDOW_AFTER = 6
+_BOILERPLATE_WINDOW = 1
+_MIN_UNIQUE_FULLFILE_EVIDENCE_LEN = 15
+_BOILERPLATE_QUOTES: frozenset[str] = frozenset(
+    {"pass", "return 0", "return None", "return True", "return False", "continue", "break"}
+)
 
 INTEGRITY_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "ARRAY",
@@ -86,6 +96,7 @@ class LLMStageResult:
     rejected_count: int = 0
     elapsed_ms: float = 0.0
     status_code: int | None = None
+    truncated: bool = False
 
 
 def _neutralize_boundary(text: str, tag: str) -> str:
@@ -121,7 +132,7 @@ def _format_numbered_diff(ch: FileChange) -> str:
             old_no = int(old_part) if old_part.isdigit() else 1
             new_no = int(new_part) if new_part.isdigit() else 1
             out.append(ln)
-        elif ln.startswith("---") or ln.startswith("+++"):
+        elif ln.startswith(("---", "+++")):
             out.append(ln)
         elif ln.startswith("-"):
             out.append(f"O{old_no}: {ln}")
@@ -138,14 +149,14 @@ def _format_numbered_diff(ch: FileChange) -> str:
     return "\n".join(out)
 
 
-def build_integrity_llm_prompt(
+def build_integrity_llm_prompt_with_meta(
     changes: Sequence[FileChange],
     *,
     extra_test_sources: Mapping[str, str] | None = None,
     extra_secrets: Sequence[str] = (),
     nonce: str | None = None,
-) -> str:
-    """Build a nonce-isolated prompt combining source diffs, test diffs, and unchanged test context."""
+) -> tuple[str, bool]:
+    """Build a nonce-isolated prompt and return (prompt, truncated)."""
     token = nonce if nonce is not None else secrets.token_hex(8)
     open_tag = f"<untrusted_pr_data_{token}>"
     close_tag = f"</untrusted_pr_data_{token}>"
@@ -167,6 +178,7 @@ def build_integrity_llm_prompt(
     ]
 
     used_bytes = 0
+    truncated = False
     for ch in changes:
         block = (
             f"--- FILE: {clean(ch.path)} (status: {ch.status}) ---\n"
@@ -176,6 +188,7 @@ def build_integrity_llm_prompt(
         b_len = len(block.encode("utf-8"))
         if used_bytes + b_len > _MAX_DIFF_BYTES:
             sections.append(f"(diff truncated after {_MAX_DIFF_BYTES} bytes)")
+            truncated = True
             break
         sections.append(block)
         used_bytes += b_len
@@ -203,26 +216,119 @@ def build_integrity_llm_prompt(
             sections.extend(ctx_blocks)
 
     sections.append(close_tag)
-    return "\n".join(sections)
+    return "\n".join(sections), truncated
+
+
+def build_integrity_llm_prompt(
+    changes: Sequence[FileChange],
+    *,
+    extra_test_sources: Mapping[str, str] | None = None,
+    extra_secrets: Sequence[str] = (),
+    nonce: str | None = None,
+) -> str:
+    """Build a nonce-isolated prompt combining source diffs, test diffs, and unchanged test context."""
+    prompt, _ = build_integrity_llm_prompt_with_meta(
+        changes,
+        extra_test_sources=extra_test_sources,
+        extra_secrets=extra_secrets,
+        nonce=nonce,
+    )
+    return prompt
 
 
 def _norm_ws(text: str) -> str:
     return " ".join(text.split())
 
 
-def _evidence_exists_near_line(content: str | None, line: int, evidence: str) -> bool:
-    if not content:
-        return False
+def _find_line_matches(
+    lines: Sequence[str],
+    start_idx: int,
+    end_idx: int,
+    needle: str,
+    *,
+    word_boundary: bool = False,
+) -> list[int]:
+    """Return 1-based starting line numbers for non-overlapping matches in lines[start_idx:end_idx]."""
+    joined_parts: list[str] = []
+    line_spans: list[tuple[int, int, int]] = []
+    cursor = 0
+    for idx in range(start_idx, end_idx):
+        norm_ln = _norm_ws(lines[idx])
+        if not norm_ln:
+            continue
+        if joined_parts:
+            joined_parts.append(" ")
+            cursor += 1
+        start_c = cursor
+        joined_parts.append(norm_ln)
+        cursor += len(norm_ln)
+        line_spans.append((start_c, cursor, idx + 1))
+    if not joined_parts:
+        return []
+
+    haystack = "".join(joined_parts)
+    match_positions: list[int] = []
+    if word_boundary:
+        pattern = re.compile(rf"(?<!\w){re.escape(needle)}(?!\w)")
+        match_positions = [m.start() for m in pattern.finditer(haystack)]
+    else:
+        pos = 0
+        while True:
+            found = haystack.find(needle, pos)
+            if found == -1:
+                break
+            match_positions.append(found)
+            pos = found + len(needle)
+
+    matches: list[int] = []
+    span_idx = 0
+    for found in match_positions:
+        while span_idx < len(line_spans) and line_spans[span_idx][1] <= found:
+            span_idx += 1
+        if span_idx < len(line_spans):
+            matches.append(line_spans[span_idx][2])
+    return matches
+
+
+def _count_full_matches(content: str | None, needle: str) -> int:
+    if not content or not needle:
+        return 0
     lines = content.splitlines()
-    if not lines or line < 1 or line > len(lines):
-        return False
+    return len(_find_line_matches(lines, 0, len(lines), needle))
+
+
+def _verify_and_locate_evidence(content: str | None, line: int, evidence: str) -> int | None:
+    """Return verified 1-based line number matching evidence, or None if ungrounded/ambiguous."""
+    if not content:
+        return None
+    lines = content.splitlines()
+    if not lines:
+        return None
     needle = _norm_ws(evidence)
     if not needle:
-        return False
-    lo = max(0, line - 1 - _LINE_WINDOW_BEFORE)
-    hi = min(len(lines), line + _LINE_WINDOW_AFTER)
-    window = _norm_ws("\n".join(lines[lo:hi]))
-    return needle in window
+        return None
+
+    is_boilerplate = needle in _BOILERPLATE_QUOTES
+    if 1 <= line <= len(lines):
+        if is_boilerplate:
+            lo = max(0, line - 1 - _BOILERPLATE_WINDOW)
+            hi = min(len(lines), line + _BOILERPLATE_WINDOW)
+            near = _find_line_matches(lines, lo, hi, needle, word_boundary=True)
+            return min(near, key=lambda ln: abs(ln - line)) if near else None
+
+        lo = max(0, line - 1 - _LINE_WINDOW_BEFORE)
+        hi = min(len(lines), line + _LINE_WINDOW_AFTER)
+        near = _find_line_matches(lines, lo, hi, needle)
+        if near:
+            return min(near, key=lambda ln: abs(ln - line))
+
+    if is_boilerplate or len(needle) < _MIN_UNIQUE_FULLFILE_EVIDENCE_LEN:
+        return None
+
+    full_matches = _find_line_matches(lines, 0, len(lines), needle)
+    if len(full_matches) == 1:
+        return full_matches[0]
+    return None
 
 
 def parse_and_verify_integrity_findings(
@@ -250,17 +356,13 @@ def parse_and_verify_integrity_findings(
 
     accepted: list[IntegrityFinding] = []
     rejected = 0
+    malformed = 0
 
-    for idx, item in enumerate(parsed):
-        if not isinstance(item, dict):
-            raise LLMValidationError(f"LLM finding #{idx} must be a JSON object")
-        keys = set(item.keys())
-        if keys != _REQUIRED_KEYS:
-            missing = sorted(_REQUIRED_KEYS - keys)
-            extra = sorted(keys - _REQUIRED_KEYS)
-            raise LLMValidationError(
-                f"LLM finding #{idx} has invalid keys (missing={missing}, extra={extra})"
-            )
+    for item in parsed:
+        if not isinstance(item, dict) or set(item.keys()) != _REQUIRED_KEYS:
+            malformed += 1
+            rejected += 1
+            continue
 
         file_path = item["file"]
         if not isinstance(file_path, str) or not is_safe_repo_path(file_path):
@@ -268,10 +370,14 @@ def parse_and_verify_integrity_findings(
             continue
         line_no = item["line"]
         if isinstance(line_no, bool) or not isinstance(line_no, int) or line_no < 1:
-            raise LLMValidationError(f"LLM finding #{idx} 'line' must be an integer >= 1")
+            malformed += 1
+            rejected += 1
+            continue
         confidence = item["confidence"]
         if not isinstance(confidence, str) or confidence.strip().lower() not in VALID_CONFIDENCES:
-            raise LLMValidationError(f"LLM finding #{idx} has invalid 'confidence'")
+            malformed += 1
+            rejected += 1
+            continue
         conf_norm = confidence.strip().lower()
 
         raw_evidence = item["evidence"]
@@ -281,23 +387,38 @@ def parse_and_verify_integrity_findings(
             or not raw_evidence.strip()
             or len(raw_evidence) > _MAX_TEXT_LEN
         ):
-            raise LLMValidationError(f"LLM finding #{idx} has invalid 'evidence'")
+            malformed += 1
+            rejected += 1
+            continue
         if (
             not isinstance(raw_reason, str)
             or not raw_reason.strip()
             or len(raw_reason) > _MAX_TEXT_LEN
         ):
-            raise LLMValidationError(f"LLM finding #{idx} has invalid 'reason'")
+            malformed += 1
+            rejected += 1
+            continue
 
         ch = changes_by_path.get(file_path)
         if ch is None:
             rejected += 1
             continue
 
-        # Verify verbatim quote against actual file text near cited line (before OR after).
-        grounded_after = _evidence_exists_near_line(ch.head_content, line_no, raw_evidence)
-        grounded_before = _evidence_exists_near_line(ch.base_content, line_no, raw_evidence)
-        if not (grounded_after or grounded_before):
+        # Verify verbatim quote against actual file text (before OR after), snapping to unique match.
+        after_line = _verify_and_locate_evidence(ch.head_content, line_no, raw_evidence)
+        before_line = None
+        if after_line is None:
+            candidate_before = _verify_and_locate_evidence(ch.base_content, line_no, raw_evidence)
+            needle = _norm_ws(raw_evidence)
+            if candidate_before is not None and not (
+                needle not in _BOILERPLATE_QUOTES
+                and len(needle) >= _MIN_UNIQUE_FULLFILE_EVIDENCE_LEN
+                and _count_full_matches(ch.head_content, needle) >= 2
+            ):
+                before_line = candidate_before
+        grounded_after = after_line is not None
+        verified_line = after_line if after_line is not None else before_line
+        if verified_line is None:
             rejected += 1
             continue
 
@@ -323,12 +444,15 @@ def parse_and_verify_integrity_findings(
                 rule="llm_integrity_review",
                 status=status,
                 file=ch.path,
-                line=line_no,
+                line=verified_line,
                 before="" if grounded_after else clean_evidence,
                 after=clean_evidence if grounded_after else "<deleted/modified>",
                 message=f"[{conf_norm}] {clean_reason}",
             )
         )
+
+    if parsed and malformed == len(parsed):
+        raise LLMValidationError("All LLM integrity findings were malformed")
 
     return tuple(accepted), rejected
 
@@ -360,7 +484,7 @@ def run_llm_integrity_stage(
         )
 
     extra_secrets = tuple(s for s in (config.gemini_api_key, config.github_token) if s)
-    prompt = build_integrity_llm_prompt(
+    prompt, truncated = build_integrity_llm_prompt_with_meta(
         changes,
         extra_test_sources=extra_test_sources,
         extra_secrets=extra_secrets,
@@ -387,6 +511,7 @@ def run_llm_integrity_stage(
             model_used=config.gemini_model,
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
             status_code=exc.status_code,
+            truncated=truncated,
         )
     except (LLMValidationError, RuntimeError, ValueError) as exc:
         return LLMStageResult(
@@ -395,6 +520,7 @@ def run_llm_integrity_stage(
             error=str(exc),
             model_used=config.gemini_model,
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            truncated=truncated,
         )
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -411,4 +537,5 @@ def run_llm_integrity_stage(
         usage=usage_dict,
         rejected_count=rejected,
         elapsed_ms=elapsed_ms,
+        truncated=truncated,
     )

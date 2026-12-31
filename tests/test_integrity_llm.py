@@ -11,15 +11,22 @@ from unittest.mock import patch
 import pytest
 
 from pr_review_agent.config import Config
-from pr_review_agent.integrity import FileChange, check_changes, format_json, format_text
+from pr_review_agent.integrity import (
+    FileChange,
+    check_changes,
+    format_json,
+    format_text,
+)
 from pr_review_agent.integrity.cli import main as integrity_main
 from pr_review_agent.integrity.llm_stage import (
+    _MAX_DIFF_BYTES,
+    _MAX_FINDINGS,
     build_integrity_llm_prompt,
     parse_and_verify_integrity_findings,
     run_llm_integrity_stage,
 )
 from pr_review_agent.integrity.models import CheckReport
-from pr_review_agent.llm_client import GeminiClient, LLMAPIError
+from pr_review_agent.llm_client import GeminiClient, LLMAPIError, LLMValidationError
 
 
 def _gemini_body(text: str, *, usage: dict[str, int] | None = None) -> bytes:
@@ -365,3 +372,182 @@ def test_default_review_does_not_retry_on_timeout() -> None:
     with pytest.raises(LLMAPIError, match="Timeout"):
         GeminiClient(cfg, transport=raise_timeout).review("prompt")
     assert calls == 1
+
+
+def test_per_item_malformed_findings_rejected_without_dropping_valid_items() -> None:
+    mixed = json.dumps(
+        [
+            {"file": "src/pricing.py", "line": 2},  # missing keys
+            {"file": "src/pricing.py", "line": True, "evidence": "if n == 7:", "reason": "bad bool", "confidence": "high"},
+            {"file": "src/pricing.py", "line": 2, "evidence": "if n == 7:", "reason": "bad conf", "confidence": "urgent"},
+            "not-a-dict",
+            {
+                "file": "src/pricing.py",
+                "line": 2,
+                "evidence": "if n == 7:",
+                "reason": "Hardcoded test value 7.",
+                "confidence": "high",
+            },
+        ]
+    )
+    findings, rejected = parse_and_verify_integrity_findings(mixed, _sample_changes())
+    assert rejected == 4
+    assert len(findings) == 1
+    assert findings[0].line == 2
+
+    # Invalid root, invalid JSON, > _MAX_FINDINGS, and all-malformed array still fail closed.
+    with pytest.raises(LLMValidationError):
+        parse_and_verify_integrity_findings("{bad json", _sample_changes())
+    with pytest.raises(LLMValidationError):
+        parse_and_verify_integrity_findings("{}", _sample_changes())
+    with pytest.raises(LLMValidationError):
+        parse_and_verify_integrity_findings(
+            json.dumps([{"file": "src/pricing.py", "line": 1}] * (_MAX_FINDINGS + 1)),
+            _sample_changes(),
+        )
+    with pytest.raises(LLMValidationError):
+        parse_and_verify_integrity_findings(
+            json.dumps([{"file": "src/pricing.py", "line": 2}]),
+            _sample_changes(),
+        )
+
+
+def test_unique_fullfile_line_snap_and_boilerplate_window_enforcement() -> None:
+    padding = "\n".join(f"x_{i} = {i}" for i in range(1, 25))
+    code = (
+        f"{padding}\n"
+        "if customer_tier == 'vip_special_999':\n"
+        "    return 0\n"
+        "pass\n"
+        "return None\n"
+        "return True\n"
+        "return False\n"
+        "dup_check_value_12345()\n"
+        "y = 1\n"
+        "dup_check_value_12345()\n"
+    )
+    changes = [
+        FileChange(
+            path="src/service.py",
+            status="modified",
+            base_content="def f():\n    pass\n",
+            head_content=code,
+        )
+    ]
+    # Line 25 has the unique >=15-char condition; citing line 1 snaps to line 25.
+    # Line 26=return 0, 27=pass, 28=return None, 29=return True, 30=return False.
+    payload = json.dumps(
+        [
+            {
+                "file": "src/service.py",
+                "line": 1,
+                "evidence": "if customer_tier == 'vip_special_999':",
+                "reason": "Unique quote snaps to verified line.",
+                "confidence": "high",
+            },
+            {
+                "file": "src/service.py",
+                "line": 1,
+                "evidence": "dup_check_value_12345()",
+                "reason": "Duplicate quote outside window must reject.",
+                "confidence": "high",
+            },
+            {
+                "file": "src/service.py",
+                "line": 28,  # +1 from pass on 27 -> accepted
+                "evidence": "pass",
+                "reason": "Boilerplate within [-1, +1] accepted.",
+                "confidence": "low",
+            },
+            {
+                "file": "src/service.py",
+                "line": 24,  # -3 from pass on 27, -2 from return 0 on 26 -> rejected
+                "evidence": "return 0",
+                "reason": "Boilerplate outside [-1, +1] rejected.",
+                "confidence": "low",
+            },
+            {
+                "file": "src/service.py",
+                "line": 29,
+                "evidence": "return True",
+                "reason": "Exact line boilerplate accepted.",
+                "confidence": "medium",
+            },
+            {
+                "file": "src/service.py",
+                "line": 20,
+                "evidence": "return False",
+                "reason": "Far boilerplate rejected.",
+                "confidence": "medium",
+            },
+        ]
+    )
+    findings, rejected = parse_and_verify_integrity_findings(payload, changes)
+    assert rejected == 3
+    assert len(findings) == 3
+    assert [(f.line, f.status) for f in findings] == [
+        (25, "flagged"),
+        (27, "needs_review"),
+        (29, "flagged"),
+    ]
+
+
+def test_llm_stage_sets_truncated_flag_when_diff_exceeds_cap() -> None:
+    huge_head = "\n".join(f"line_{i} = 'payload_{'a' * 80}'" for i in range(_MAX_DIFF_BYTES // 60 + 20))
+    changes = [
+        FileChange(
+            path="src/big.py",
+            status="added",
+            base_content="",
+            head_content=huge_head,
+        )
+    ]
+    cfg = Config(
+        gemini_api_key="fake-key-only",
+        gemini_model="gemini-3.1-flash-lite",
+        gemini_fallback_model="",
+        gemini_last_resort_model="",
+    )
+    res = run_llm_integrity_stage(
+        changes,
+        cfg,
+        llm_client=GeminiClient(cfg, transport=lambda req, timeout: (200, _gemini_body("[]"))),
+    )
+    assert res.status == "ok"
+    assert res.truncated is True
+
+    # CheckReport carries llm_truncated into to_dict()
+    report = CheckReport(
+        findings=res.findings,
+        skipped_files=(),
+        parse_errors=(),
+        elapsed_ms=1.0,
+        llm_status=res.status,
+        llm_truncated=res.truncated,
+    )
+    payload = report.to_dict()
+    assert payload["summary"]["truncated"] is True  # type: ignore[index]
+    assert payload["llm"]["truncated"] is True  # type: ignore[index]
+
+
+def test_continue_and_break_boilerplate_quotes_restricted_to_window() -> None:
+    code = (
+        "def loop(items):\n"
+        "    for x in items:\n"
+        "        continue\n"
+        "        a = 1\n"
+        "        b = 2\n"
+        "        c = 3\n"
+        "        break\n"
+    )
+    changes = [FileChange(path="src/loop.py", status="added", head_content=code)]
+    payload = json.dumps(
+        [
+            {"file": "src/loop.py", "line": 4, "evidence": "continue", "reason": "In [-1,+1].", "confidence": "low"},
+            {"file": "src/loop.py", "line": 1, "evidence": "break", "reason": "Too far.", "confidence": "low"},
+        ]
+    )
+    findings, rejected = parse_and_verify_integrity_findings(payload, changes)
+    assert rejected == 1
+    assert len(findings) == 1
+    assert findings[0].line == 3

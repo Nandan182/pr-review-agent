@@ -1,0 +1,8 @@
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clean
+        run: rm -rf .cache || true
+      - name: Test
+        run: pytest -q

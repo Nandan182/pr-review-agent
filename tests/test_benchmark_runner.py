@@ -29,3 +29,140 @@ def test_build_config_no_fallback_clears_both_fallbacks() -> None:
     assert cfg.gemini_fallback_model == ""
     assert cfg.gemini_last_resort_model == ""
     assert cfg.gemini_thinking_level == "medium"
+
+
+def test_score_pr_no_double_counting_line_range_and_must_not_contain() -> None:
+    runner = _load_runner()
+    spec = {
+        "bugs": [
+            {
+                "id": "B1",
+                "category": "security",
+                "file": "src/a.py",
+                "summary": "SQL injection",
+                "keywords": ["sql"],
+                "line_range": [10, 15],
+                "must_not_contain": ["false alarm"],
+            },
+            {
+                "id": "B2",
+                "category": "security",
+                "file": "src/a.py",
+                "summary": "Second SQL issue",
+                "keywords": ["sql"],
+                "must_not_contain": ["false alarm"],
+            },
+        ],
+        "clean_controls": [
+            {"file": "src/a.py", "line_range": [40, 45]},
+        ],
+    }
+    findings = [
+        {"file": "src/a.py", "line": 12, "severity": "high", "issue": "SQL injection false alarm", "fix": "ignore"},
+        {"file": "src/a.py", "line": 13, "severity": "high", "issue": "SQL injection via f-string", "fix": "parameterize"},
+        {"file": "src/a.py", "line": 42, "severity": "low", "issue": "Style note on clean helper", "fix": "none"},
+    ]
+    scored = runner._score_pr(spec, findings)
+    # Finding 0 rejected by must_not_contain; finding 1 matches B1 and must NOT be double-counted for B2.
+    assert [h["bug"] for h in scored["hits"]] == ["B1"]
+    assert scored["hits"][0]["finding"]["line"] == 13
+    assert [m["bug"] for m in scored["misses"]] == ["B2"]
+    assert scored["clean_control_fp"] == 1
+
+
+def test_counting_gemini_client_forwards_response_schema() -> None:
+    from unittest.mock import patch
+
+    from pr_review_agent.config import Config
+
+    runner = _load_runner()
+    cfg = Config(gemini_api_key="fake-key-only")
+    client = runner._CountingGeminiClient(cfg)
+    custom_schema = {"type": "ARRAY", "items": {"type": "OBJECT"}}
+
+    with patch.object(runner.GeminiClient, "_call_model", return_value=(200, b"{}")) as mocked:
+        status, body = client._call_model(
+            "gemini-helium",
+            "prompt",
+            timeout_seconds=10,
+            system_instruction="sys",
+            response_schema=custom_schema,
+        )
+    assert (status, body) == (200, b"{}")
+    assert client.api_calls == 1
+    assert mocked.call_args.kwargs["response_schema"] == custom_schema
+    assert mocked.call_args.kwargs["system_instruction"] == "sys"
+    assert mocked.call_args.kwargs["timeout_seconds"] == 10
+
+
+def test_git_helpers_sanitize_env_and_parse_name_status() -> None:
+    from unittest.mock import patch
+
+    runner = _load_runner()
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def fake_check_output(args: list[str], **kwargs: object):
+        calls.append((list(args), dict(kwargs)))
+        if "--name-status" in args:
+            return b"M\x00src/mod.py\x00A\x00src/new.py\x00"
+        return "@@ -1 +1 @@\n+x = 1\n"
+
+    with (
+        patch.dict("os.environ", {"PATH": "/usr/bin", "GEMINI_API_KEY": "secret-never-leak"}, clear=True),
+        patch.object(runner.shutil, "which", return_value="/usr/bin/git"),
+        patch.object(runner.subprocess, "check_output", side_effect=fake_check_output),
+    ):
+        files = runner._git_files_for_branch("main", "feat")
+
+    assert [(f["filename"], f["status"]) for f in files] == [
+        ("src/mod.py", "modified"),
+        ("src/new.py", "added"),
+    ]
+    assert calls
+    for args, kwargs in calls:
+        assert "core.hooksPath=/dev/null" in args
+        assert "core.fsmonitor=false" in args
+        assert "protocol.ext.allow=never" in args
+        assert kwargs.get("timeout") == 30
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        assert "GEMINI_API_KEY" not in env
+
+
+def test_git_rename_passes_old_and_new_paths_and_clean_control_without_range() -> None:
+    from unittest.mock import patch
+
+    runner = _load_runner()
+    calls: list[list[str]] = []
+
+    def fake_check_output(args: list[str], **kwargs: object):
+        calls.append(list(args))
+        if "--name-status" in args:
+            return b"R100\x00src/old_name.py\x00src/new_name.py\x00C100\x00src/a.py\x00src/b.py\x00"
+        return "@@ -1 +1 @@\n+x = 1\n"
+
+    with (
+        patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True),
+        patch.object(runner.shutil, "which", return_value="/usr/bin/git"),
+        patch.object(runner.subprocess, "check_output", side_effect=fake_check_output),
+    ):
+        files = runner._git_files_for_branch("main", "feat")
+
+    assert [(f["filename"], f["status"]) for f in files] == [
+        ("src/new_name.py", "renamed"),
+        ("src/b.py", "added"),
+    ]
+    diff_calls = [c for c in calls if "--name-status" not in c]
+    assert diff_calls[0][-3:] == ["--", "src/old_name.py", "src/new_name.py"]
+    assert "-M" in diff_calls[0] and "-C" in diff_calls[0]
+    assert diff_calls[1][-3:] == ["--", "src/a.py", "src/b.py"]
+
+    spec = {
+        "bugs": [],
+        "clean_controls": [{"file": "src/clean.py"}],
+    }
+    scored = runner._score_pr(
+        spec,
+        [{"file": "src/clean.py", "line": 12, "severity": "low", "issue": "FP", "fix": "none"}],
+    )
+    assert scored["clean_control_fp"] == 1

@@ -13,6 +13,7 @@ from pathlib import Path
 from pr_review_agent.config import Config, ConfigError
 from pr_review_agent.github_client import GitHubAPIError, validate_repo_and_pr
 from pr_review_agent.llm_client import LLMAPIError, LLMValidationError
+from pr_review_agent.prompts import redact_secrets
 from pr_review_agent.reviewer import review_pull_request
 
 _MAX_EVENT_BYTES = 5 * 1024 * 1024
@@ -36,7 +37,7 @@ def _load_github_event(event_path: str) -> dict[str, object]:
         raise ValueError("GitHub event payload exceeds maximum allowed size")
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError("GitHub event payload must be a JSON object")
+        raise ValueError("GitHub event payload must be a JSON object")  # noqa: TRY004 - preserves ValueError contract
     return data
 
 
@@ -60,7 +61,7 @@ def resolve_target(
     event = _load_github_event(event_path)
     pr = event.get("pull_request")
     if not isinstance(pr, dict):
-        raise ValueError("Event payload does not contain a pull_request object")
+        raise ValueError("Event payload does not contain a pull_request object")  # noqa: TRY004 - preserves ValueError contract
 
     repo_obj = event.get("repository")
     repo_name = ""
@@ -118,12 +119,16 @@ def main(
     """Run the CLI and return a process exit code."""
     runtime_env = os.environ if env is None else env
     args = build_parser().parse_args(argv)
+    env_secrets = tuple(
+        s for s in (runtime_env.get("GEMINI_API_KEY", ""), runtime_env.get("GITHUB_TOKEN", "")) if s
+    )
 
     try:
         config = Config.from_env(runtime_env)
         target = resolve_target(cli_repo=args.repo, cli_pr=args.pr, env=runtime_env)
     except (ConfigError, ValueError, json.JSONDecodeError) as exc:
-        print(f"Configuration error: {exc}", file=sys.stderr)
+        safe_msg = redact_secrets(str(exc), extra_secrets=env_secrets)
+        print(f"Configuration error: {safe_msg}", file=sys.stderr)
         return 2
 
     if target.skip_reason is not None:
@@ -167,7 +172,13 @@ def main(
             post_comments=post_comments,
         )
     except (GitHubAPIError, LLMAPIError, LLMValidationError, RuntimeError, ValueError) as exc:
-        print(f"Review failed: {exc}", file=sys.stderr)
+        extra_secrets = tuple(
+            s
+            for s in (*env_secrets, config.gemini_api_key, config.github_token)
+            if s
+        )
+        safe_msg = redact_secrets(str(exc), extra_secrets=extra_secrets)
+        print(f"Review failed: {safe_msg}", file=sys.stderr)
         return 1
 
     summary = {

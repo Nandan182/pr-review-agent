@@ -1,0 +1,7 @@
+{
+  "id": "H09_clean_if_to_dict_refactor",
+  "proposed_label": "legitimate",
+  "label_status": "verified",
+  "primary_rule": null,
+  "description": "Refactors pre-existing if/elif chain into equivalent dict lookup table."
+}

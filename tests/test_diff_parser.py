@@ -8,6 +8,7 @@ from pr_review_agent.diff_parser import (
     filter_and_cap_files,
     is_binary_file,
     is_lockfile,
+    is_minified_or_generated,
     is_safe_repo_path,
 )
 
@@ -44,15 +45,13 @@ def test_safe_repo_path() -> None:
 
 
 def test_extract_new_line_numbers() -> None:
-    patch = "\n".join(
-        [
-            "@@ -10,3 +20,4 @@ def foo():",
-            " line20",
-            "-removed",
-            "+added21",
-            "+added22",
-            " line23",
-        ]
+    patch = (
+        "@@ -10,3 +20,4 @@ def foo():\n"
+        " line20\n"
+        "-removed\n"
+        "+added21\n"
+        "+added22\n"
+        " line23"
     )
     assert extract_new_line_numbers(patch) == frozenset({20, 21, 22, 23})
     annotated = annotate_patch_with_line_numbers(patch)
@@ -111,3 +110,75 @@ def test_max_files_cap_enforced() -> None:
     assert len(result.files) == 2
     assert result.truncated is True
     assert [s.reason for s in result.skipped] == ["max_files_reached", "max_files_reached"]
+
+
+def test_is_minified_or_generated_and_skipped_with_reason() -> None:
+    assert is_minified_or_generated("dist/app.min.js", "@@ -1 +1 @@\n+var a=1;")
+    assert is_minified_or_generated("dist/site.min.css", "@@ -1 +1 @@\n+body{}")
+    assert is_minified_or_generated("dist/vendor.bundle.js", "@@ -1 +1 @@\n+x")
+    assert is_minified_or_generated("dist/app.js.map", "@@ -1 +1 @@\n+{}")
+    assert is_minified_or_generated("src/gen.js", "@@ -1 +1 @@\n+" + ("x" * 4_001))
+    assert is_minified_or_generated(
+        "src/wide.js",
+        "@@ -1,3 +1,3 @@\n+" + "\n+".join(["a" * 520, "b" * 520, "c" * 520]),
+    )
+    # Fewer than 3 lines with avg > 500 and each <= 4000 must NOT be flagged.
+    assert not is_minified_or_generated(
+        "src/two_long.py",
+        "@@ -1,2 +1,2 @@\n+" + "\n+".join(["a" * 600, "b" * 600]),
+    )
+    assert not is_minified_or_generated(
+        "src/normal.py",
+        "@@ -1,2 +1,2 @@\n-old = 1\n+new = 2",
+    )
+
+    result = filter_and_cap_files(
+        [
+            {"filename": "dist/app.min.js", "status": "added", "patch": "@@ -1 +1 @@\n+a=1"},
+            {"filename": "src/gen.js", "status": "added", "patch": "@@ -1 +1 @@\n+" + ("z" * 4_050)},
+            {"filename": "src/ok.py", "status": "modified", "patch": "@@ -1 +1 @@\n+x = 1"},
+        ],
+        max_file_diff_bytes=500,
+        max_total_diff_bytes=1000,
+        max_files=5,
+    )
+    assert [f.filename for f in result.files] == ["src/ok.py"]
+    reasons = {s.filename: s.reason for s in result.skipped}
+    assert reasons["dist/app.min.js"] == "minified"
+    assert reasons["src/gen.js"] == "minified"
+
+
+def test_filter_prioritizes_code_files_over_docs_and_json_when_capped() -> None:
+    patch = "@@ -1 +1 @@\n+x = 1"
+    raw_files = [
+        {"filename": "README.md", "status": "modified", "patch": patch},
+        {"filename": "docs/notes.txt", "status": "modified", "patch": patch},
+        {"filename": "config/settings.json", "status": "modified", "patch": patch},
+        {"filename": "config/app.yaml", "status": "modified", "patch": patch},
+        {"filename": "src/first.py", "status": "modified", "patch": patch},
+        {"filename": "src/second.py", "status": "modified", "patch": patch},
+    ]
+    res = filter_and_cap_files(
+        raw_files,
+        max_file_diff_bytes=100,
+        max_total_diff_bytes=1000,
+        max_files=3,
+    )
+    assert [f.filename for f in res.files] == ["src/first.py", "src/second.py", "README.md"]
+    assert res.truncated is True
+    assert [s.filename for s in res.skipped] == [
+        "docs/notes.txt",
+        "config/settings.json",
+        "config/app.yaml",
+    ]
+
+    # Also applies when total_size_cap (not max_files) triggers truncation.
+    p_len = len(patch.encode("utf-8"))
+    res_bytes = filter_and_cap_files(
+        raw_files,
+        max_file_diff_bytes=100,
+        max_total_diff_bytes=p_len * 2,
+        max_files=10,
+    )
+    assert [f.filename for f in res_bytes.files] == ["src/first.py", "src/second.py"]
+    assert res_bytes.truncated is True

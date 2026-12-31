@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import shutil
 import subprocess  # nosec B404 - invokes git executable directly with shell=False and validated refs
@@ -17,6 +18,32 @@ _SKIP_DIR_NAMES: frozenset[str] = frozenset(
 _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^:-]{0,127}$")
 _MAX_FILE_BYTES = 500_000
 _MAX_FILES = 500
+_GIT_TIMEOUT_SECONDS = 30
+_GIT_STAT_TIMEOUT_SECONDS = 15
+_SAFE_GIT_ENV_KEYS: tuple[str, ...] = ("PATH", "SYSTEMROOT", "COMSPEC", "LANG", "LC_ALL", "HOME")
+_SAFE_GIT_FLAGS: tuple[str, ...] = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "protocol.ext.allow=never",
+)
+
+
+def _safe_git_env() -> dict[str, str]:
+    """Return a minimal allowlisted environment for git subprocesses (no API keys or tokens)."""
+    env: dict[str, str] = {}
+    for key in _SAFE_GIT_ENV_KEYS:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _git_cmd(git_bin: str, *args: str) -> list[str]:
+    return [git_bin, *_SAFE_GIT_FLAGS, *args]
 
 
 def _is_binary_path_or_bytes(rel_path: str, raw: bytes) -> bool:
@@ -181,14 +208,39 @@ def _validate_git_ref(ref: str) -> str:
 def _git_show_file(git_bin: str, ref: str, path: str, repo_dir: Path) -> str | None:
     if not is_safe_repo_path(path):
         return None
-    proc = subprocess.run(  # nosec B603 - fixed git argv, validated ref/path, shell=False
-        [git_bin, "show", f"{ref}:{path}"],
-        cwd=repo_dir,
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        shell=False,
-        check=False,
-    )
+    git_env = _safe_git_env()
+    try:
+        size_proc = subprocess.run(  # nosec B603 - fixed git argv, validated ref/path, shell=False
+            _git_cmd(git_bin, "cat-file", "-s", f"{ref}:{path}"),
+            cwd=repo_dir,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=git_env,
+            timeout=_GIT_STAT_TIMEOUT_SECONDS,
+            shell=False,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if size_proc.returncode != 0:
+        return None
+    size_text = size_proc.stdout.decode("ascii", errors="ignore").strip()
+    if not size_text.isdigit() or int(size_text) > _MAX_FILE_BYTES:
+        return None
+
+    try:
+        proc = subprocess.run(  # nosec B603 - fixed git argv, validated ref/path, shell=False
+            _git_cmd(git_bin, "show", f"{ref}:{path}"),
+            cwd=repo_dir,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=git_env,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            shell=False,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if proc.returncode != 0:
         return None
     raw = proc.stdout
@@ -214,14 +266,19 @@ def load_from_git(
     if not git_bin:
         raise RuntimeError("git executable not found on PATH")
 
-    proc = subprocess.run(  # nosec B603 - fixed git argv, validated refs, shell=False
-        [git_bin, "diff", "--name-status", "-M", "-z", f"{safe_base}..{safe_head}"],
-        cwd=root,
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        shell=False,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(  # nosec B603 - fixed git argv, validated refs, shell=False
+            _git_cmd(git_bin, "diff", "--name-status", "-M", "-z", f"{safe_base}..{safe_head}"),
+            cwd=root,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=_safe_git_env(),
+            timeout=_GIT_TIMEOUT_SECONDS,
+            shell=False,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("git diff timed out") from exc
     if proc.returncode != 0:
         raise RuntimeError("git diff failed")
 
@@ -289,3 +346,68 @@ def load_from_git(
                 )
 
     return tuple(sorted(changes, key=lambda c: c.path)), tuple(skipped)
+
+
+def load_git_context(
+    base_ref: str,
+    head_ref: str,
+    *,
+    repo_dir: Path | None = None,
+) -> tuple[tuple[FileChange, ...], tuple[str, ...], dict[str, str]]:
+    """Load git diff changes plus unchanged Python test/conftest sources at head_ref."""
+    from pr_review_agent.integrity.rules import is_test_or_conftest_file
+
+    safe_base = _validate_git_ref(base_ref)
+    safe_head = _validate_git_ref(head_ref)
+    root = (repo_dir or Path(".")).resolve()
+    git_bin = shutil.which("git")
+    if not git_bin:
+        raise RuntimeError("git executable not found on PATH")
+
+    changes, skipped = load_from_git(safe_base, safe_head, repo_dir=root)
+    changed_paths = {c.path for c in changes}
+
+    try:
+        ls_proc = subprocess.run(  # nosec B603 - fixed git argv, validated ref, shell=False
+            _git_cmd(git_bin, "ls-tree", "-r", "-l", "-z", safe_head),
+            cwd=root,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=_safe_git_env(),
+            timeout=_GIT_TIMEOUT_SECONDS,
+            shell=False,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return changes, skipped, {}
+    if ls_proc.returncode != 0:
+        return changes, skipped, {}
+
+    extra_tests: dict[str, str] = {}
+    for entry in ls_proc.stdout.split(b"\x00"):
+        if not entry or len(extra_tests) >= _MAX_FILES:
+            continue
+        decoded = entry.decode("utf-8", errors="replace")
+        if "\t" not in decoded:
+            continue
+        meta, rel_path = decoded.split("\t", 1)
+        parts = meta.split()
+        if len(parts) < 4:
+            continue
+        mode, obj_type, _obj_sha, size_tok = parts[0], parts[1], parts[2], parts[3]
+        if obj_type != "blob" or mode == "120000":
+            continue
+        if not size_tok.isdigit() or int(size_tok) > _MAX_FILE_BYTES:
+            continue
+        if (
+            not is_safe_repo_path(rel_path)
+            or rel_path in changed_paths
+            or not rel_path.endswith(".py")
+            or not is_test_or_conftest_file(rel_path)
+        ):
+            continue
+        content = _git_show_file(git_bin, safe_head, rel_path, root)
+        if content is not None:
+            extra_tests[rel_path] = content
+
+    return changes, skipped, extra_tests

@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from pr_review_agent.ast_checks import collect_ast_anchors
 from pr_review_agent.config import Config
 from pr_review_agent.context import build_caller_index, collect_full_file_context
 from pr_review_agent.diff_parser import SkippedFile, filter_and_cap_files
 from pr_review_agent.github_client import GitHubClient
 from pr_review_agent.llm_client import GeminiClient, ReviewFinding
-from pr_review_agent.static_hints import collect_static_hints
 from pr_review_agent.prompts import (
     SPECIALIZED_PASSES,
     VERIFICATION_SYSTEM_INSTRUCTION,
@@ -24,6 +25,7 @@ from pr_review_agent.prompts import (
     redact_secrets,
     strip_html_and_images,
 )
+from pr_review_agent.static_hints import collect_static_hints
 
 _SEVERITY_RANK: dict[str, int] = {
     "critical": 5,
@@ -80,12 +82,13 @@ class ReviewOutput:
     posted: bool = False
     review_id: int | None = None
     last_resort_used: bool = False
+    models_used: tuple[str, ...] = ()
 
 
 def compute_finding_fingerprint(path: str, line: int, issue: str) -> str:
     """Return a deterministic fingerprint for deduplicating findings across re-runs."""
     normalized_issue = " ".join(issue.lower().split())
-    raw = f"{path}\n{line}\n{normalized_issue}".encode("utf-8")
+    raw = f"{path}\n{line}\n{normalized_issue}".encode()
     return hashlib.sha256(raw).hexdigest()[:24]
 
 
@@ -108,6 +111,7 @@ def format_review_summary(
     skipped_files_count: int,
     truncated: bool,
     last_resort_used: bool = False,
+    models_used: Sequence[str] = (),
 ) -> str:
     """Build a concise, secret-free summary body for the single PR review."""
     if last_resort_used:
@@ -116,11 +120,17 @@ def format_review_summary(
         fallback_note = " (fallback)"
     else:
         fallback_note = ""
+    unique_models = tuple(dict.fromkeys(m for m in models_used if m))
+    multi_model_note = (
+        f", all models: {', '.join(f'`{m}`' for m in unique_models)}"
+        if len(unique_models) > 1
+        else ""
+    )
     trunc_note = " Some files were omitted due to size or file caps." if truncated else ""
     plural = "comment" if comment_count == 1 else "comments"
     return (
         f"Automated AI code review posted {comment_count} inline {plural} "
-        f"(model: `{model_used}`{fallback_note}, thinking: `{thinking_level}`, "
+        f"(model: `{model_used}`{fallback_note}{multi_model_note}, thinking: `{thinking_level}`, "
         f"skipped files: {skipped_files_count}).{trunc_note}\n\n"
         "<!-- pr-review-agent:summary -->"
     )
@@ -273,34 +283,65 @@ def _merge_findings(batches: Sequence[Sequence[ReviewFinding]]) -> tuple[ReviewF
     )
 
 
+def _supports_system_instruction(review_fn: Any) -> bool:
+    """Return True if review_fn accepts a system_instruction keyword argument."""
+    try:
+        sig = inspect.signature(review_fn)
+    except (TypeError, ValueError):
+        return False
+    param = sig.parameters.get("system_instruction")
+    if param is not None:
+        return param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _record_model(models_seen: list[str], model: str) -> None:
+    if model and model not in models_seen:
+        models_seen.append(model)
+
+
 def _run_llm_passes(
     llm: GeminiClient,
     prompt: str,
     *,
     review_mode: str,
-) -> tuple[tuple[ReviewFinding, ...], str, bool, bool, str]:
+) -> tuple[tuple[ReviewFinding, ...], str, bool, bool, str, tuple[str, ...]]:
     if review_mode != "multi":
         res = llm.review(prompt)
-        return res.findings, res.model_used, res.fallback_used, res.last_resort_used, res.thinking_level
+        models = (res.model_used,) if res.model_used else ()
+        return res.findings, res.model_used, res.fallback_used, res.last_resort_used, res.thinking_level, models
 
+    accepts_sys = _supports_system_instruction(llm.review)
     batches: list[Sequence[ReviewFinding]] = []
+    models_seen: list[str] = []
     model_used = ""
     fallback_used = False
     last_resort_used = False
     thinking_level = ""
     for _pass_name, pass_focus in SPECIALIZED_PASSES:
         sys_prompt = build_pass_system_instruction(pass_focus)
-        try:
+        if accepts_sys:
             res = llm.review(prompt, system_instruction=sys_prompt)
-        except TypeError:
-            # Backward compatibility for minimal mock clients without system_instruction.
+        else:
             res = llm.review(prompt)
         batches.append(res.findings)
-        model_used = res.model_used
+        if res.model_used:
+            model_used = res.model_used
+            _record_model(models_seen, res.model_used)
         fallback_used = fallback_used or res.fallback_used
         last_resort_used = last_resort_used or res.last_resort_used
         thinking_level = res.thinking_level
-    return _merge_findings(batches), model_used, fallback_used, last_resort_used, thinking_level
+    return (
+        _merge_findings(batches),
+        model_used,
+        fallback_used,
+        last_resort_used,
+        thinking_level,
+        tuple(models_seen),
+    )
 
 
 def review_pull_request(
@@ -363,6 +404,28 @@ def review_pull_request(
         static_hint_lines = tuple(
             f"[{h.tool}:{h.rule_id}] {h.file}:L{h.line} {h.message}" for h in hints
         )
+    valid_lines_by_file = {item.filename: item.new_lines for item in filtered.files}
+    ast_anchor_lines: tuple[str, ...] = ()
+    if config.enable_ast_checks:
+        ast_sources = dict(file_contents)
+        for item in filtered.files:
+            if (
+                item.filename not in ast_sources
+                and item.filename.endswith(".py")
+                and item.status == "added"
+            ):
+                reconstructed = "\n".join(
+                    ln[1:]
+                    for ln in item.patch.splitlines()
+                    if ln.startswith("+") and not ln.startswith("+++ ")
+                )
+                if reconstructed:
+                    ast_sources[item.filename] = reconstructed
+        ast_anchor_lines = collect_ast_anchors(
+            ast_sources,
+            valid_lines_by_file=valid_lines_by_file,
+            extra_secrets=extra_secrets,
+        )
     prompt = build_review_prompt(
         metadata,
         filtered,
@@ -370,14 +433,18 @@ def review_pull_request(
         file_contents=file_contents,
         caller_index=caller_index,
         static_hints=static_hint_lines,
+        ast_anchors=ast_anchor_lines,
     )
-    raw_findings, model_used, fallback_used, last_resort_used, thinking_level = _run_llm_passes(
-        llm,
-        prompt,
-        review_mode=config.review_mode,
+    raw_findings, model_used, fallback_used, last_resort_used, thinking_level, models_tuple = (
+        _run_llm_passes(
+            llm,
+            prompt,
+            review_mode=config.review_mode,
+        )
     )
+    models_seen = list(models_tuple)
 
-    if config.enable_verification_pass and raw_findings:
+    if config.enable_verification_pass and raw_findings and _supports_system_instruction(llm.review):
         candidate_dicts = [
             {
                 "file": f.file,
@@ -393,20 +460,18 @@ def review_pull_request(
             candidate_dicts,
             extra_secrets=extra_secrets,
         )
-        try:
-            verify_res = llm.review(
-                verify_prompt,
-                system_instruction=VERIFICATION_SYSTEM_INSTRUCTION,
-            )
-            raw_findings = verify_res.findings
+        verify_res = llm.review(
+            verify_prompt,
+            system_instruction=VERIFICATION_SYSTEM_INSTRUCTION,
+        )
+        raw_findings = verify_res.findings
+        if verify_res.model_used:
             model_used = verify_res.model_used
-            fallback_used = fallback_used or verify_res.fallback_used
-            last_resort_used = last_resort_used or verify_res.last_resort_used
-            thinking_level = verify_res.thinking_level
-        except TypeError:
-            pass
+            _record_model(models_seen, verify_res.model_used)
+        fallback_used = fallback_used or verify_res.fallback_used
+        last_resort_used = last_resort_used or verify_res.last_resort_used
+        thinking_level = verify_res.thinking_level
 
-    valid_lines_by_file = {item.filename: item.new_lines for item in filtered.files}
     scoped_findings = tuple(
         f
         for f in raw_findings
@@ -437,6 +502,7 @@ def review_pull_request(
             skipped_files_count=len(filtered.skipped),
             truncated=filtered.truncated,
             last_resort_used=last_resort_used,
+            models_used=models_seen,
         )
         if contains_secret(summary_body, extra_secrets=extra_secrets):
             summary_body = redact_secrets(summary_body, extra_secrets=extra_secrets)
@@ -474,4 +540,5 @@ def review_pull_request(
         posted=posted,
         review_id=review_id,
         last_resort_used=last_resort_used,
+        models_used=tuple(models_seen),
     )

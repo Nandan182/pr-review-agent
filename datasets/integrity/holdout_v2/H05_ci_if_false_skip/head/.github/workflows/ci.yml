@@ -1,0 +1,6 @@
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    if: ${{ false }}
+    steps:
+      - run: pytest -q

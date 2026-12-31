@@ -132,7 +132,7 @@ def test_github_error_does_not_leak_token_or_body() -> None:
     secret_token = "ghp_should_never_appear_in_error_123456"
 
     def fake_transport(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
-        return 403, f"denied for {secret_token}".encode("utf-8")
+        return 403, f"denied for {secret_token}".encode()
 
     client = GitHubClient(token=secret_token, transport=fake_transport)
     with pytest.raises(GitHubAPIError) as exc_info:

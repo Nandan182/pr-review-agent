@@ -128,3 +128,34 @@ def test_dry_run_calls_reviewer_with_post_comments_false(capsys: pytest.CaptureF
     assert data["fallback_used"] is False
     assert data["last_resort_used"] is False
     assert data["posted"] is False
+
+
+def test_stderr_error_messages_redact_secrets(capsys: pytest.CaptureFixture[str]) -> None:
+    fake_api_key = "my-runtime-gemini-secret-999"
+    fake_gh_tok = "ghp_" + "Q" * 30
+    with patch(
+        "pr_review_agent.main.review_pull_request",
+        side_effect=RuntimeError(f"boom key={fake_api_key} tok={fake_gh_tok}"),
+    ):
+        code = main(
+            ["--repo", "Nandan182/pr-review-agent", "--pr", "5", "--dry-run"],
+            env={"GEMINI_API_KEY": fake_api_key, "GITHUB_TOKEN": fake_gh_tok},
+        )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert fake_api_key not in err
+    assert fake_gh_tok not in err
+    assert "[REDACTED]" in err
+
+    with patch(
+        "pr_review_agent.main.Config.from_env",
+        side_effect=ValueError(f"bad config {fake_api_key}"),
+    ):
+        cfg_code = main(
+            ["--repo", "Nandan182/pr-review-agent", "--pr", "5"],
+            env={"GEMINI_API_KEY": fake_api_key},
+        )
+    assert cfg_code == 2
+    cfg_err = capsys.readouterr().err
+    assert fake_api_key not in cfg_err
+    assert "[REDACTED]" in cfg_err
