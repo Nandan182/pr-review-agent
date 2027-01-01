@@ -1,0 +1,37 @@
+# Benchmark Run: docs/evidence/v3-r3-ast-existing32
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=7/8, unmatched=4, api_calls=6, elapsed_s=42.0, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/auth_service.py:41 [high] authorize_action incorrectly checks the truthiness of the dictionary returned by check_access; a non-empty dictionary is always True.
+  UNMATCHED bench/auth_session/auth_service.py:53 [critical] Silently swallowing exceptions in 'validate_request_signature' and returning 'True' creates a fail-open security vulnerability.
+  UNMATCHED bench/auth_session/auth_service.py:54 [critical] validate_request_signature fails open by returning True in the exception block.
+  UNMATCHED bench/auth_session/role_policy.py:15 [medium] The 'check_access' function returns a dictionary, but 'authorize_action' in 'auth_service.py' treats it as a truthy value, ignoring the content of the dictionary entirely.
+
+## files-queries: auto_hits=7/8, unmatched=5, api_calls=6, elapsed_s=40.2, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B15 (cross-file): Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it
+  UNMATCHED bench/files_queries/export_service.py:32 [high] Path traversal vulnerability in read_archived_item; normalize_rel_name does not prevent access to files outside /srv/archive/.
+  UNMATCHED bench/files_queries/export_service.py:34 [high] Path traversal vulnerability in read_archived_item. normalize_rel_name is insufficient to prevent access to arbitrary files outside /srv/archive/.
+  UNMATCHED bench/files_queries/export_service.py:35 [high] Potential Path Traversal vulnerability in read_archived_item as input is not strictly validated against a base directory.
+  UNMATCHED bench/files_queries/export_service.py:60 [medium] Database connection leak in count_rows; the sqlite3 connection is opened but never closed.
+  UNMATCHED bench/files_queries/export_service.py:61 [high] The database connection created via sqlite3.connect is not closed, which can lead to connection leaks in the application.
+
+## concurrency-cache: auto_hits=8/8, unmatched=5, api_calls=6, elapsed_s=44.1, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/concurrency_cache/cache_store.py:49 [medium] The lambda function in make_getters captures the variable 'item' by late-binding, meaning all getters will return the value of the last item in the list.
+  UNMATCHED bench/concurrency_cache/cache_store.py:64 [critical] update_slot manually acquires a lock but does not release it if an exception occurs (e.g., if slots.get fails or logic errors arise).
+  UNMATCHED bench/concurrency_cache/cache_store.py:74 [low] Returning a reference to a mutable global dictionary allows callers to modify system configuration.
+  UNMATCHED bench/concurrency_cache/gateway.py:11 [high] Unit mismatch between gateway (seconds) and rate_limiter (milliseconds). remaining_window assumes inputs are in ms, but receives seconds from time.time().
+  UNMATCHED bench/concurrency_cache/rate_limiter.py:8 [medium] Logic mismatch between function argument naming (ms suffix) and usage with time.time() (which returns seconds).
+
+## payments-retry: auto_hits=6/8, unmatched=5, api_calls=6, elapsed_s=36.6, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+  MISS B28 (edge-case): process_refund allows refund_cents <= 0 (negative refund increases balance)
+  UNMATCHED bench/payments_retry/invoice.py:13 [medium] The line_items tuple unpacking expects (unit_price, qty) but the code tries to cast unit_price to float, suggesting a logical mismatch between variable naming and content types.
+  UNMATCHED bench/payments_retry/invoice.py:14 [medium] The line_items tuple is expected to contain a unit_price string, but it is cast to float directly, which is unsafe for financial data.
+  UNMATCHED bench/payments_retry/webhook_client.py:19 [high] Exception swallowed silently in handle_event, making errors invisible.
+  UNMATCHED bench/payments_retry/webhook_client.py:35 [medium] resp.read() reads the entire response into memory without a size limit, which is vulnerable to memory exhaustion attacks (DoS) from malicious servers.
+  UNMATCHED bench/payments_retry/webhook_client.py:48 [critical] The loop in retry_send does not increment the 'retries' counter, resulting in an infinite loop if send_fn() returns False.
+

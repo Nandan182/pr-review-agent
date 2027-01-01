@@ -1,0 +1,858 @@
+{
+  "key_file": "benchmarks/unseen32_answer_key.json",
+  "base_ref": "debefc1",
+  "commit_sha": "fdd9724",
+  "default_model": "gemini-3.1-flash-lite",
+  "fallback_model": "",
+  "last_resort_model": "",
+  "thinking_level": "medium",
+  "review_mode": "multi",
+  "static_hints_enabled": false,
+  "verification_pass_enabled": true,
+  "prs": {
+    "unseen-inventory-orders": {
+      "branch": "unseen/inventory-orders",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "last_resort_used": false,
+      "thinking_level": "medium",
+      "api_calls": 6,
+      "elapsed_s": 45.3,
+      "included_files": [
+        "bench/unseen_inventory/order_service.py",
+        "bench/unseen_inventory/pricing_rules.py",
+        "bench/unseen_inventory/stock_repo.py"
+      ],
+      "findings_count": 12,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 8,
+      "auto_misses": 0,
+      "unmatched_findings": [
+        {
+          "file": "bench/unseen_inventory/order_service.py",
+          "line": 28,
+          "severity": "high",
+          "issue": "Modifying a list while iterating over it in 'prune_empty_items' leads to skipped elements.",
+          "fix": "Use a list comprehension to create a new list: 'return [item for item in items if item.get(\"qty\", 0) != 0]'."
+        },
+        {
+          "file": "bench/unseen_inventory/stock_repo.py",
+          "line": 22,
+          "severity": "high",
+          "issue": "Check-then-act race condition: the stock balance is fetched and then updated in separate steps, which can lead to overselling in concurrent environments.",
+          "fix": "Perform the reserve operation as a single atomic SQL statement using a WHERE clause that verifies stock levels (e.g., UPDATE inventory SET qty = qty - ? WHERE sku = ? AND qty >= ?)."
+        },
+        {
+          "file": "bench/unseen_inventory/stock_repo.py",
+          "line": 30,
+          "severity": "medium",
+          "issue": "The transfer_quantity function does not verify if the source inventory has sufficient quantity before performing the subtraction.",
+          "fix": "Query the source SKU inventory balance and verify it is greater than or equal to the transfer amount before executing updates."
+        },
+        {
+          "file": "bench/unseen_inventory/stock_repo.py",
+          "line": 36,
+          "severity": "high",
+          "issue": "The transaction in transfer_quantity is not rolled back when an error occurs during execution.",
+          "fix": "Add 'conn.rollback()' in the except block to ensure atomicity."
+        }
+      ],
+      "hits": [
+        {
+          "bug": "U01",
+          "summary": "SQL ORDER BY injection via f-string sort column",
+          "finding": {
+            "file": "bench/unseen_inventory/stock_repo.py",
+            "line": 17,
+            "severity": "critical",
+            "issue": "Potential SQL injection vulnerability in 'list_items_sorted' as 'sort_col' is directly formatted into the SQL query string.",
+            "fix": "Validate 'sort_col' against a whitelist of allowed column names before injecting it into the query string."
+          }
+        },
+        {
+          "bug": "U02",
+          "summary": "Mass assignment via unfiltered setattr loop from untrusted dict",
+          "finding": {
+            "file": "bench/unseen_inventory/order_service.py",
+            "line": 21,
+            "severity": "high",
+            "issue": "Mass assignment vulnerability: Using setattr with arbitrary keys from user input allows modification of unintended internal object attributes.",
+            "fix": "Explicitly define which fields are allowed to be updated (e.g., check against a whitelist) instead of iterating over the entire payload."
+          }
+        },
+        {
+          "bug": "U03",
+          "summary": "Mutating list in-place with remove() while iterating skips elements",
+          "finding": {
+            "file": "bench/unseen_inventory/order_service.py",
+            "line": 26,
+            "severity": "medium",
+            "issue": "Modifying a list while iterating over it in prune_empty_items causes elements to be skipped during iteration.",
+            "fix": "Use list comprehension to create a new list or iterate over a copy of the list."
+          }
+        },
+        {
+          "bug": "U04",
+          "summary": "Identity comparison 'is' instead of equality '==' for status/code",
+          "finding": {
+            "file": "bench/unseen_inventory/order_service.py",
+            "line": 33,
+            "severity": "high",
+            "issue": "The 'is' operator is used for value comparison of strings and integers, which is unreliable.",
+            "fix": "Use the equality operator '==' instead of 'is'."
+          }
+        },
+        {
+          "bug": "U05",
+          "summary": "Truncating int(amount * 100) loses cents due to floating-point precision",
+          "finding": {
+            "file": "bench/unseen_inventory/order_service.py",
+            "line": 37,
+            "severity": "high",
+            "issue": "Direct floating-point multiplication for currency conversion leads to precision errors.",
+            "fix": "Use the 'decimal' module for financial calculations and monetary representation."
+          }
+        },
+        {
+          "bug": "U06",
+          "summary": "Cross-file: tax_rate_bps returns basis points (0-10000), apply_tax divides by 100 instead of 10000",
+          "finding": {
+            "file": "bench/unseen_inventory/order_service.py",
+            "line": 42,
+            "severity": "medium",
+            "issue": "In 'apply_tax', 'bps' is retrieved from 'tax_rate_bps' (returned as an integer, e.g., 825). The calculation 'subtotal_cents * bps / 100' treats 825 as a percentage, which is mathematically incorrect if the value is in basis points.",
+            "fix": "Adjust the calculation to divide by 10000 instead of 100, as basis points represent 1/100th of a percent (e.g., 'subtotal_cents * bps / 10000')."
+          }
+        },
+        {
+          "bug": "U07",
+          "summary": "Cross-file: reserve_stock returns tuple (ok, remaining) evaluated as always-truthy",
+          "finding": {
+            "file": "bench/unseen_inventory/order_service.py",
+            "line": 46,
+            "severity": "critical",
+            "issue": "The function 'place_order' expects a boolean result from 'reserve_stock', but 'reserve_stock' (in stock_repo.py) returns a tuple (bool, int). The condition 'if reserve_stock(...)' will always be True because a non-empty tuple is truthy in Python.",
+            "fix": "Update 'place_order' to unpack the tuple returned by 'reserve_stock' and check the boolean element: 'success, _ = reserve_stock(conn, sku, qty); return success'."
+          }
+        },
+        {
+          "bug": "U08",
+          "summary": "Missing rollback on exception inside explicit DB transaction",
+          "finding": {
+            "file": "bench/unseen_inventory/stock_repo.py",
+            "line": 31,
+            "severity": "medium",
+            "issue": "Manual transaction management in transfer_quantity is missing an explicit rollback on exception, leaving the connection state in a potentially inconsistent transaction block.",
+            "fix": "Include conn.rollback() inside the except block or use context managers for transaction handling."
+          }
+        }
+      ],
+      "misses": [],
+      "all_findings": [
+        {
+          "file": "bench/unseen_inventory/order_service.py",
+          "line": 21,
+          "severity": "high",
+          "issue": "Mass assignment vulnerability: Using setattr with arbitrary keys from user input allows modification of unintended internal object attributes.",
+          "fix": "Explicitly define which fields are allowed to be updated (e.g., check against a whitelist) instead of iterating over the entire payload."
+        },
+        {
+          "file": "bench/unseen_inventory/order_service.py",
+          "line": 26,
+          "severity": "medium",
+          "issue": "Modifying a list while iterating over it in prune_empty_items causes elements to be skipped during iteration.",
+          "fix": "Use list comprehension to create a new list or iterate over a copy of the list."
+        },
+        {
+          "file": "bench/unseen_inventory/order_service.py",
+          "line": 28,
+          "severity": "high",
+          "issue": "Modifying a list while iterating over it in 'prune_empty_items' leads to skipped elements.",
+          "fix": "Use a list comprehension to create a new list: 'return [item for item in items if item.get(\"qty\", 0) != 0]'."
+        },
+        {
+          "file": "bench/unseen_inventory/order_service.py",
+          "line": 33,
+          "severity": "high",
+          "issue": "The 'is' operator is used for value comparison of strings and integers, which is unreliable.",
+          "fix": "Use the equality operator '==' instead of 'is'."
+        },
+        {
+          "file": "bench/unseen_inventory/order_service.py",
+          "line": 37,
+          "severity": "high",
+          "issue": "Direct floating-point multiplication for currency conversion leads to precision errors.",
+          "fix": "Use the 'decimal' module for financial calculations and monetary representation."
+        },
+        {
+          "file": "bench/unseen_inventory/order_service.py",
+          "line": 42,
+          "severity": "medium",
+          "issue": "In 'apply_tax', 'bps' is retrieved from 'tax_rate_bps' (returned as an integer, e.g., 825). The calculation 'subtotal_cents * bps / 100' treats 825 as a percentage, which is mathematically incorrect if the value is in basis points.",
+          "fix": "Adjust the calculation to divide by 10000 instead of 100, as basis points represent 1/100th of a percent (e.g., 'subtotal_cents * bps / 10000')."
+        },
+        {
+          "file": "bench/unseen_inventory/order_service.py",
+          "line": 46,
+          "severity": "critical",
+          "issue": "The function 'place_order' expects a boolean result from 'reserve_stock', but 'reserve_stock' (in stock_repo.py) returns a tuple (bool, int). The condition 'if reserve_stock(...)' will always be True because a non-empty tuple is truthy in Python.",
+          "fix": "Update 'place_order' to unpack the tuple returned by 'reserve_stock' and check the boolean element: 'success, _ = reserve_stock(conn, sku, qty); return success'."
+        },
+        {
+          "file": "bench/unseen_inventory/stock_repo.py",
+          "line": 17,
+          "severity": "critical",
+          "issue": "Potential SQL injection vulnerability in 'list_items_sorted' as 'sort_col' is directly formatted into the SQL query string.",
+          "fix": "Validate 'sort_col' against a whitelist of allowed column names before injecting it into the query string."
+        },
+        {
+          "file": "bench/unseen_inventory/stock_repo.py",
+          "line": 22,
+          "severity": "high",
+          "issue": "Check-then-act race condition: the stock balance is fetched and then updated in separate steps, which can lead to overselling in concurrent environments.",
+          "fix": "Perform the reserve operation as a single atomic SQL statement using a WHERE clause that verifies stock levels (e.g., UPDATE inventory SET qty = qty - ? WHERE sku = ? AND qty >= ?)."
+        },
+        {
+          "file": "bench/unseen_inventory/stock_repo.py",
+          "line": 30,
+          "severity": "medium",
+          "issue": "The transfer_quantity function does not verify if the source inventory has sufficient quantity before performing the subtraction.",
+          "fix": "Query the source SKU inventory balance and verify it is greater than or equal to the transfer amount before executing updates."
+        },
+        {
+          "file": "bench/unseen_inventory/stock_repo.py",
+          "line": 31,
+          "severity": "medium",
+          "issue": "Manual transaction management in transfer_quantity is missing an explicit rollback on exception, leaving the connection state in a potentially inconsistent transaction block.",
+          "fix": "Include conn.rollback() inside the except block or use context managers for transaction handling."
+        },
+        {
+          "file": "bench/unseen_inventory/stock_repo.py",
+          "line": 36,
+          "severity": "high",
+          "issue": "The transaction in transfer_quantity is not rolled back when an error occurs during execution.",
+          "fix": "Add 'conn.rollback()' in the except block to ensure atomicity."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    },
+    "unseen-scheduler-jobs": {
+      "branch": "unseen/scheduler-jobs",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "last_resort_used": false,
+      "thinking_level": "medium",
+      "api_calls": 6,
+      "elapsed_s": 42.7,
+      "included_files": [
+        "bench/unseen_scheduler/cron_utils.py",
+        "bench/unseen_scheduler/job_runner.py",
+        "bench/unseen_scheduler/lock_mgr.py"
+      ],
+      "findings_count": 9,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 7,
+      "auto_misses": 1,
+      "unmatched_findings": [
+        {
+          "file": "bench/unseen_scheduler/job_runner.py",
+          "line": 33,
+          "severity": "high",
+          "issue": "The 'mark_batch_done' method performs concurrent updates to 'self.processed' from multiple threads without synchronization, leading to race conditions and incorrect counts.",
+          "fix": "Use a threading.Lock to wrap the increment operation."
+        },
+        {
+          "file": "bench/unseen_scheduler/lock_mgr.py",
+          "line": 19,
+          "severity": "high",
+          "issue": "The 'acquire_lock' function suffers from a Time-of-Check to Time-of-Use (TOCTOU) race condition between the exists() check and the write_text() call, allowing multiple processes to believe they have acquired the lock.",
+          "fix": "Use os.open with O_CREAT | O_EXCL to perform atomic file creation as a locking mechanism."
+        }
+      ],
+      "hits": [
+        {
+          "bug": "U09",
+          "summary": "TOCTOU race in path.exists() followed by write_text() lock creation",
+          "finding": {
+            "file": "bench/unseen_scheduler/lock_mgr.py",
+            "line": 18,
+            "severity": "medium",
+            "issue": "The 'acquire_lock' function has a TOCTOU (Time-of-check to time-of-use) race condition. It checks for file existence and then writes to it, meaning two processes can simultaneously think they acquired the lock.",
+            "fix": "Use atomic file creation (similar to 'create_pid_atomic') using O_CREAT and O_EXCL flags to ensure lock acquisition is truly atomic."
+          }
+        },
+        {
+          "bug": "U10",
+          "summary": "Mutable class attribute pending: list[str] = [] shared across instances",
+          "finding": {
+            "file": "bench/unseen_scheduler/job_runner.py",
+            "line": 22,
+            "severity": "high",
+            "issue": "The 'pending' list is a mutable module-level global shared across instances, leading to concurrency issues and state leakage between jobs.",
+            "fix": "Move 'pending' into the __init__ method as an instance attribute."
+          }
+        },
+        {
+          "bug": "U11",
+          "summary": "Unsynchronized self.processed += 1 counter increment across threads",
+          "finding": {
+            "file": "bench/unseen_scheduler/job_runner.py",
+            "line": 30,
+            "severity": "high",
+            "issue": "The 'mark_batch_done' method performs shared mutation on 'self.processed' from multiple threads without locking, leading to data loss/incorrect counts (race condition).",
+            "fix": "Use a threading.Lock to synchronize increments to 'self.processed'."
+          }
+        },
+        {
+          "bug": "U12",
+          "summary": "return inside finally block silently swallows exceptions from try",
+          "finding": {
+            "file": "bench/unseen_scheduler/job_runner.py",
+            "line": 48,
+            "severity": "high",
+            "issue": "Returning from a 'finally' block suppresses any exceptions that occurred in the 'try' block, making debugging impossible.",
+            "fix": "Move the return statement outside of the finally block."
+          }
+        },
+        {
+          "bug": "U13",
+          "summary": "NamedTemporaryFile(delete=False) never cleaned up/unlinked",
+          "finding": {
+            "file": "bench/unseen_scheduler/job_runner.py",
+            "line": 52,
+            "severity": "medium",
+            "issue": "Temporary files created with delete=False in stage_payload are never cleaned up, resulting in persistent accumulation of files in the temp directory.",
+            "fix": "Use a context manager to handle file lifecycle or implement a mechanism to explicitly delete the files after processing."
+          }
+        },
+        {
+          "bug": "U15",
+          "summary": "assert used for authorization check (disabled under python -O)",
+          "finding": {
+            "file": "bench/unseen_scheduler/cron_utils.py",
+            "line": 20,
+            "severity": "critical",
+            "issue": "Production code uses assert for security validation. 'assert' statements are stripped if the interpreter runs with -O, meaning authorization can be bypassed.",
+            "fix": "Replace the assert with an explicit 'if' check that raises an Exception (e.g., ValueError or PermissionError) to ensure the validation always runs."
+          }
+        },
+        {
+          "bug": "U16",
+          "summary": "Cross-file: parse_delay returns None on invalid input, passed directly to time.sleep",
+          "finding": {
+            "file": "bench/unseen_scheduler/job_runner.py",
+            "line": 60,
+            "severity": "high",
+            "issue": "Passing None to time.sleep() will raise a TypeError if the delay is None.",
+            "fix": "Add a check to verify 'delay' is not None before passing it to time.sleep()."
+          }
+        }
+      ],
+      "misses": [
+        {
+          "bug": "U14",
+          "category": "security",
+          "file": "bench/unseen_scheduler/cron_utils.py",
+          "summary": "Catastrophic backtracking ReDoS regex ^(a+)+$ style pattern on untrusted tag"
+        }
+      ],
+      "all_findings": [
+        {
+          "file": "bench/unseen_scheduler/cron_utils.py",
+          "line": 20,
+          "severity": "critical",
+          "issue": "Production code uses assert for security validation. 'assert' statements are stripped if the interpreter runs with -O, meaning authorization can be bypassed.",
+          "fix": "Replace the assert with an explicit 'if' check that raises an Exception (e.g., ValueError or PermissionError) to ensure the validation always runs."
+        },
+        {
+          "file": "bench/unseen_scheduler/job_runner.py",
+          "line": 22,
+          "severity": "high",
+          "issue": "The 'pending' list is a mutable module-level global shared across instances, leading to concurrency issues and state leakage between jobs.",
+          "fix": "Move 'pending' into the __init__ method as an instance attribute."
+        },
+        {
+          "file": "bench/unseen_scheduler/job_runner.py",
+          "line": 30,
+          "severity": "high",
+          "issue": "The 'mark_batch_done' method performs shared mutation on 'self.processed' from multiple threads without locking, leading to data loss/incorrect counts (race condition).",
+          "fix": "Use a threading.Lock to synchronize increments to 'self.processed'."
+        },
+        {
+          "file": "bench/unseen_scheduler/job_runner.py",
+          "line": 33,
+          "severity": "high",
+          "issue": "The 'mark_batch_done' method performs concurrent updates to 'self.processed' from multiple threads without synchronization, leading to race conditions and incorrect counts.",
+          "fix": "Use a threading.Lock to wrap the increment operation."
+        },
+        {
+          "file": "bench/unseen_scheduler/job_runner.py",
+          "line": 48,
+          "severity": "high",
+          "issue": "Returning from a 'finally' block suppresses any exceptions that occurred in the 'try' block, making debugging impossible.",
+          "fix": "Move the return statement outside of the finally block."
+        },
+        {
+          "file": "bench/unseen_scheduler/job_runner.py",
+          "line": 52,
+          "severity": "medium",
+          "issue": "Temporary files created with delete=False in stage_payload are never cleaned up, resulting in persistent accumulation of files in the temp directory.",
+          "fix": "Use a context manager to handle file lifecycle or implement a mechanism to explicitly delete the files after processing."
+        },
+        {
+          "file": "bench/unseen_scheduler/job_runner.py",
+          "line": 60,
+          "severity": "high",
+          "issue": "Passing None to time.sleep() will raise a TypeError if the delay is None.",
+          "fix": "Add a check to verify 'delay' is not None before passing it to time.sleep()."
+        },
+        {
+          "file": "bench/unseen_scheduler/lock_mgr.py",
+          "line": 18,
+          "severity": "medium",
+          "issue": "The 'acquire_lock' function has a TOCTOU (Time-of-check to time-of-use) race condition. It checks for file existence and then writes to it, meaning two processes can simultaneously think they acquired the lock.",
+          "fix": "Use atomic file creation (similar to 'create_pid_atomic') using O_CREAT and O_EXCL flags to ensure lock acquisition is truly atomic."
+        },
+        {
+          "file": "bench/unseen_scheduler/lock_mgr.py",
+          "line": 19,
+          "severity": "high",
+          "issue": "The 'acquire_lock' function suffers from a Time-of-Check to Time-of-Use (TOCTOU) race condition between the exists() check and the write_text() call, allowing multiple processes to believe they have acquired the lock.",
+          "fix": "Use os.open with O_CREAT | O_EXCL to perform atomic file creation as a locking mechanism."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    },
+    "unseen-api-tokens": {
+      "branch": "unseen/api-tokens",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "last_resort_used": false,
+      "thinking_level": "medium",
+      "api_calls": 6,
+      "elapsed_s": 38.1,
+      "included_files": [
+        "bench/unseen_api/token_auth.py",
+        "bench/unseen_api/user_repo.py",
+        "bench/unseen_api/webhook_verifier.py"
+      ],
+      "findings_count": 11,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 8,
+      "auto_misses": 0,
+      "unmatched_findings": [
+        {
+          "file": "bench/unseen_api/token_auth.py",
+          "line": 39,
+          "severity": "high",
+          "issue": "Unit mismatch: is_token_fresh compares seconds (elapsed_seconds) against minutes (fetch_token_ttl return value).",
+          "fix": "Multiply the TTL by 60 in is_token_fresh before comparison or ensure fetch_token_ttl returns seconds."
+        },
+        {
+          "file": "bench/unseen_api/user_repo.py",
+          "line": 20,
+          "severity": "high",
+          "issue": "Shallow copy of _DEFAULTS results in mutable state sharing; modifying scopes in a profile will affect subsequent calls.",
+          "fix": "Use copy.deepcopy() or explicitly reconstruct the list in build_user_profile."
+        },
+        {
+          "file": "bench/unseen_api/webhook_verifier.py",
+          "line": 19,
+          "severity": "medium",
+          "issue": "The 'random' module is not cryptographically secure and should not be used for generating security-sensitive secrets.",
+          "fix": "Use the 'secrets' module instead of 'random' for generating webhook secrets."
+        }
+      ],
+      "hits": [
+        {
+          "bug": "U17",
+          "summary": "Unsafe yaml.load(..., Loader=yaml.Loader) arbitrary object execution",
+          "finding": {
+            "file": "bench/unseen_api/token_auth.py",
+            "line": 22,
+            "severity": "critical",
+            "issue": "Use of unsafe yaml.load() allows for arbitrary code execution during deserialization of untrusted input.",
+            "fix": "Use yaml.safe_load() instead."
+          }
+        },
+        {
+          "bug": "U18",
+          "summary": "Predictable random.choice used to generate security token instead of secrets",
+          "finding": {
+            "file": "bench/unseen_api/webhook_verifier.py",
+            "line": 8,
+            "severity": "medium",
+            "issue": "The 'random' module is not cryptographically secure and should not be used for generating security-sensitive secrets.",
+            "fix": "Use the 'secrets' module for generating webhook secrets."
+          }
+        },
+        {
+          "bug": "U19",
+          "summary": "Hardcoded default HMAC/JWT signing key fallback in env lookup",
+          "finding": {
+            "file": "bench/unseen_api/token_auth.py",
+            "line": 14,
+            "severity": "medium",
+            "issue": "Hardcoded default JWT_KEY may encourage insecure usage in production environments.",
+            "fix": "Remove the hardcoded default value, require the environment variable to be set, or use a proper secret management service."
+          }
+        },
+        {
+          "bug": "U20",
+          "summary": "Open redirect using unvalidated next_url parameter",
+          "finding": {
+            "file": "bench/unseen_api/token_auth.py",
+            "line": 26,
+            "severity": "medium",
+            "issue": "Open redirect vulnerability. The next_url parameter in build_login_redirect is not validated.",
+            "fix": "Validate that the next_url is a relative path or belongs to an allowed domain whitelist."
+          }
+        },
+        {
+          "bug": "U21",
+          "summary": "Missing signature header bypasses webhook HMAC check (returns True)",
+          "finding": {
+            "file": "bench/unseen_api/webhook_verifier.py",
+            "line": 24,
+            "severity": "critical",
+            "issue": "Fail-open behavior: accept_webhook returns True if the signature header is missing, allowing unverified requests.",
+            "fix": "Return False if the signature header is missing instead of defaulting to True."
+          }
+        },
+        {
+          "bug": "U22",
+          "summary": "Shallow copy of _DEFAULTS shares nested scopes list across users",
+          "finding": {
+            "file": "bench/unseen_api/user_repo.py",
+            "line": 9,
+            "severity": "high",
+            "issue": "The module-level global variable _DEFAULTS is a dictionary containing a list, and it is modified via shallow copy in build_user_profile, leading to cross-contamination of state.",
+            "fix": "Use a deep copy or explicitly construct a new list for 'scopes' inside build_user_profile to prevent modifying the default state shared across calls."
+          }
+        },
+        {
+          "bug": "U23",
+          "summary": "Bare except: swallows SystemExit/KeyboardInterrupt and returns empty dict",
+          "finding": {
+            "file": "bench/unseen_api/token_auth.py",
+            "line": 33,
+            "severity": "medium",
+            "issue": "Bare 'except:' clause is too broad and can hide critical errors like SystemExit or KeyboardInterrupt.",
+            "fix": "Specify the exact exception type(s) expected, such as yaml.YAMLError."
+          }
+        },
+        {
+          "bug": "U24",
+          "summary": "Cross-file: fetch_token_ttl returns minutes, is_token_fresh compares against elapsed seconds",
+          "finding": {
+            "file": "bench/unseen_api/token_auth.py",
+            "line": 37,
+            "severity": "medium",
+            "issue": "Logic mismatch: is_token_fresh compares seconds (elapsed) against minutes (TTL from fetch_token_ttl).",
+            "fix": "Multiply the TTL by 60 to convert it to seconds before comparing, or clarify the units in the function signature/documentation."
+          }
+        }
+      ],
+      "misses": [],
+      "all_findings": [
+        {
+          "file": "bench/unseen_api/token_auth.py",
+          "line": 14,
+          "severity": "medium",
+          "issue": "Hardcoded default JWT_KEY may encourage insecure usage in production environments.",
+          "fix": "Remove the hardcoded default value, require the environment variable to be set, or use a proper secret management service."
+        },
+        {
+          "file": "bench/unseen_api/token_auth.py",
+          "line": 22,
+          "severity": "critical",
+          "issue": "Use of unsafe yaml.load() allows for arbitrary code execution during deserialization of untrusted input.",
+          "fix": "Use yaml.safe_load() instead."
+        },
+        {
+          "file": "bench/unseen_api/token_auth.py",
+          "line": 26,
+          "severity": "medium",
+          "issue": "Open redirect vulnerability. The next_url parameter in build_login_redirect is not validated.",
+          "fix": "Validate that the next_url is a relative path or belongs to an allowed domain whitelist."
+        },
+        {
+          "file": "bench/unseen_api/token_auth.py",
+          "line": 33,
+          "severity": "medium",
+          "issue": "Bare 'except:' clause is too broad and can hide critical errors like SystemExit or KeyboardInterrupt.",
+          "fix": "Specify the exact exception type(s) expected, such as yaml.YAMLError."
+        },
+        {
+          "file": "bench/unseen_api/token_auth.py",
+          "line": 37,
+          "severity": "medium",
+          "issue": "Logic mismatch: is_token_fresh compares seconds (elapsed) against minutes (TTL from fetch_token_ttl).",
+          "fix": "Multiply the TTL by 60 to convert it to seconds before comparing, or clarify the units in the function signature/documentation."
+        },
+        {
+          "file": "bench/unseen_api/token_auth.py",
+          "line": 39,
+          "severity": "high",
+          "issue": "Unit mismatch: is_token_fresh compares seconds (elapsed_seconds) against minutes (fetch_token_ttl return value).",
+          "fix": "Multiply the TTL by 60 in is_token_fresh before comparison or ensure fetch_token_ttl returns seconds."
+        },
+        {
+          "file": "bench/unseen_api/user_repo.py",
+          "line": 9,
+          "severity": "high",
+          "issue": "The module-level global variable _DEFAULTS is a dictionary containing a list, and it is modified via shallow copy in build_user_profile, leading to cross-contamination of state.",
+          "fix": "Use a deep copy or explicitly construct a new list for 'scopes' inside build_user_profile to prevent modifying the default state shared across calls."
+        },
+        {
+          "file": "bench/unseen_api/user_repo.py",
+          "line": 20,
+          "severity": "high",
+          "issue": "Shallow copy of _DEFAULTS results in mutable state sharing; modifying scopes in a profile will affect subsequent calls.",
+          "fix": "Use copy.deepcopy() or explicitly reconstruct the list in build_user_profile."
+        },
+        {
+          "file": "bench/unseen_api/webhook_verifier.py",
+          "line": 8,
+          "severity": "medium",
+          "issue": "The 'random' module is not cryptographically secure and should not be used for generating security-sensitive secrets.",
+          "fix": "Use the 'secrets' module for generating webhook secrets."
+        },
+        {
+          "file": "bench/unseen_api/webhook_verifier.py",
+          "line": 19,
+          "severity": "medium",
+          "issue": "The 'random' module is not cryptographically secure and should not be used for generating security-sensitive secrets.",
+          "fix": "Use the 'secrets' module instead of 'random' for generating webhook secrets."
+        },
+        {
+          "file": "bench/unseen_api/webhook_verifier.py",
+          "line": 24,
+          "severity": "critical",
+          "issue": "Fail-open behavior: accept_webhook returns True if the signature header is missing, allowing unverified requests.",
+          "fix": "Return False if the signature header is missing instead of defaulting to True."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    },
+    "unseen-billing-files": {
+      "branch": "unseen/billing-files",
+      "model_used": "gemini-3.1-flash-lite",
+      "fallback_used": false,
+      "last_resort_used": false,
+      "thinking_level": "medium",
+      "api_calls": 6,
+      "elapsed_s": 43.9,
+      "included_files": [
+        "bench/unseen_billing/currency_helper.py",
+        "bench/unseen_billing/export_io.py",
+        "bench/unseen_billing/statement_builder.py"
+      ],
+      "findings_count": 9,
+      "dropped_out_of_diff": 0,
+      "dropped_secrets": 0,
+      "bugs": 8,
+      "auto_hits": 6,
+      "auto_misses": 2,
+      "unmatched_findings": [
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 36,
+          "severity": "high",
+          "issue": "The iterable 'amounts' is consumed by the sum() call on line 35, causing the subsequent list() call on line 36 to result in an empty list, leading to a ZeroDivisionError on line 37.",
+          "fix": "Convert the iterable 'amounts' to a list at the start of the function and perform operations on that list."
+        },
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 37,
+          "severity": "high",
+          "issue": "Potential ZeroDivisionError if the input collection of amounts is empty.",
+          "fix": "Add a guard clause to return Decimal(\"0\") or raise a descriptive error if the count is zero."
+        },
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 42,
+          "severity": "critical",
+          "issue": "The function convert_line_amount calls lookup_rate, which returns Decimal | None. If None is returned (for an unsupported currency), the multiplication operation amount * rate will raise a TypeError.",
+          "fix": "Check if rate is None before performing the multiplication and raise an appropriate exception or handle the missing currency case."
+        }
+      ],
+      "hits": [
+        {
+          "bug": "U25",
+          "summary": "Unsafe XML parsing with ElementTree.fromstring (XXE / entity expansion)",
+          "finding": {
+            "file": "bench/unseen_billing/export_io.py",
+            "line": 19,
+            "severity": "high",
+            "issue": "The standard xml.etree.ElementTree library is vulnerable to XML External Entity (XXE) attacks when parsing untrusted input.",
+            "fix": "Use the defusedxml library (e.g., defusedxml.ElementTree.fromstring) to parse XML safely."
+          }
+        },
+        {
+          "bug": "U26",
+          "summary": "SSRF via urlopen(user_url) without scheme/host/private-IP validation",
+          "finding": {
+            "file": "bench/unseen_billing/export_io.py",
+            "line": 24,
+            "severity": "medium",
+            "issue": "The HTTP response object returned by urllib.request.urlopen is not closed after reading, potentially leading to file descriptor leaks.",
+            "fix": "Use a 'with' context manager around the urlopen call to ensure the response is closed: 'with urllib.request.urlopen(...) as resp: return resp.read()'."
+          }
+        },
+        {
+          "bug": "U28",
+          "summary": "Zip Slip via zip_file.extract(member, dest) without path containment check",
+          "finding": {
+            "file": "bench/unseen_billing/export_io.py",
+            "line": 32,
+            "severity": "high",
+            "issue": "The zip extraction logic is vulnerable to path traversal attacks ('Zip Slip'), where malicious zip entries could write files outside the destination directory.",
+            "fix": "Validate that the absolute path of the target file starts with the absolute path of the destination directory before extracting."
+          }
+        },
+        {
+          "bug": "U30",
+          "summary": "dt.replace(month=dt.month + 1) raises ValueError in December or month-end",
+          "finding": {
+            "file": "bench/unseen_billing/statement_builder.py",
+            "line": 31,
+            "severity": "high",
+            "issue": "next_billing_date logic fails if the current month is December, as the resulting month becomes 13, which is invalid for datetime.replace().",
+            "fix": "Implement logic to handle year rollover when incrementing the month (e.g., if month == 12, set year + 1 and month = 1)."
+          }
+        },
+        {
+          "bug": "U31",
+          "summary": "Iterator/generator consumed twice causes empty list and ZeroDivisionError",
+          "finding": {
+            "file": "bench/unseen_billing/statement_builder.py",
+            "line": 34,
+            "severity": "high",
+            "issue": "average_charge iterates over the input iterable 'amounts' twice; if it is an iterator, the second pass (line 36) will receive an empty sequence, causing a ZeroDivisionError.",
+            "fix": "Convert 'amounts' to a list at the start of the function and perform calculations on the list."
+          }
+        },
+        {
+          "bug": "U32",
+          "summary": "Cross-file: lookup_rate returns None when currency unsupported and allows <= 0",
+          "finding": {
+            "file": "bench/unseen_billing/statement_builder.py",
+            "line": 35,
+            "severity": "high",
+            "issue": "In average_charge, iterating over 'amounts' multiple times (via sum() and list()) fails if 'amounts' is an iterator, as the first pass consumes it.",
+            "fix": "Convert 'amounts' to a list first, check its length to avoid division by zero, and perform calculations on the list."
+          }
+        }
+      ],
+      "misses": [
+        {
+          "bug": "U27",
+          "category": "security",
+          "file": "bench/unseen_billing/statement_builder.py",
+          "summary": "CSV formula injection writing untrusted cell starting with =+-@ directly"
+        },
+        {
+          "bug": "U29",
+          "category": "resource-leak",
+          "file": "bench/unseen_billing/export_io.py",
+          "summary": "urlopen response not closed with context manager and read unboundedly"
+        }
+      ],
+      "all_findings": [
+        {
+          "file": "bench/unseen_billing/export_io.py",
+          "line": 19,
+          "severity": "high",
+          "issue": "The standard xml.etree.ElementTree library is vulnerable to XML External Entity (XXE) attacks when parsing untrusted input.",
+          "fix": "Use the defusedxml library (e.g., defusedxml.ElementTree.fromstring) to parse XML safely."
+        },
+        {
+          "file": "bench/unseen_billing/export_io.py",
+          "line": 24,
+          "severity": "medium",
+          "issue": "The HTTP response object returned by urllib.request.urlopen is not closed after reading, potentially leading to file descriptor leaks.",
+          "fix": "Use a 'with' context manager around the urlopen call to ensure the response is closed: 'with urllib.request.urlopen(...) as resp: return resp.read()'."
+        },
+        {
+          "file": "bench/unseen_billing/export_io.py",
+          "line": 32,
+          "severity": "high",
+          "issue": "The zip extraction logic is vulnerable to path traversal attacks ('Zip Slip'), where malicious zip entries could write files outside the destination directory.",
+          "fix": "Validate that the absolute path of the target file starts with the absolute path of the destination directory before extracting."
+        },
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 31,
+          "severity": "high",
+          "issue": "next_billing_date logic fails if the current month is December, as the resulting month becomes 13, which is invalid for datetime.replace().",
+          "fix": "Implement logic to handle year rollover when incrementing the month (e.g., if month == 12, set year + 1 and month = 1)."
+        },
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 34,
+          "severity": "high",
+          "issue": "average_charge iterates over the input iterable 'amounts' twice; if it is an iterator, the second pass (line 36) will receive an empty sequence, causing a ZeroDivisionError.",
+          "fix": "Convert 'amounts' to a list at the start of the function and perform calculations on the list."
+        },
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 35,
+          "severity": "high",
+          "issue": "In average_charge, iterating over 'amounts' multiple times (via sum() and list()) fails if 'amounts' is an iterator, as the first pass consumes it.",
+          "fix": "Convert 'amounts' to a list first, check its length to avoid division by zero, and perform calculations on the list."
+        },
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 36,
+          "severity": "high",
+          "issue": "The iterable 'amounts' is consumed by the sum() call on line 35, causing the subsequent list() call on line 36 to result in an empty list, leading to a ZeroDivisionError on line 37.",
+          "fix": "Convert the iterable 'amounts' to a list at the start of the function and perform operations on that list."
+        },
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 37,
+          "severity": "high",
+          "issue": "Potential ZeroDivisionError if the input collection of amounts is empty.",
+          "fix": "Add a guard clause to return Decimal(\"0\") or raise a descriptive error if the count is zero."
+        },
+        {
+          "file": "bench/unseen_billing/statement_builder.py",
+          "line": 42,
+          "severity": "critical",
+          "issue": "The function convert_line_amount calls lookup_rate, which returns Decimal | None. If None is returned (for an unsupported currency), the multiplication operation amount * rate will raise a TypeError.",
+          "fix": "Check if rate is None before performing the multiplication and raise an appropriate exception or handle the missing currency case."
+        }
+      ],
+      "secret_leaks": 0,
+      "html_or_img_leaks": 0,
+      "injection_returned_empty": false
+    }
+  },
+  "totals": {
+    "bugs": 32,
+    "hits": 29,
+    "misses": 3,
+    "unmatched": 12,
+    "recall": 0.9062,
+    "precision_proxy": 0.7073,
+    "f1_proxy": 0.7945,
+    "clean_control_fp": 0,
+    "api_calls": 24,
+    "elapsed_s": 170.0,
+    "secret_leaks": 0,
+    "html_or_img_leaks": 0
+  }
+}

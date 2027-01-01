@@ -1,0 +1,29 @@
+# Benchmark Run: docs/evidence/v3-r4-contracts-unseen32
+# Key file: benchmarks/unseen32_answer_key.json
+# Base ref: debefc1
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## unseen-inventory-orders: auto_hits=8/8, unmatched=4, api_calls=6, elapsed_s=45.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_inventory/order_service.py:28 [high] Modifying a list while iterating over it in 'prune_empty_items' leads to skipped elements.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:22 [high] Check-then-act race condition: the stock balance is fetched and then updated in separate steps, which can lead to overselling in concurrent environments.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:30 [medium] The transfer_quantity function does not verify if the source inventory has sufficient quantity before performing the subtraction.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:36 [high] The transaction in transfer_quantity is not rolled back when an error occurs during execution.
+
+## unseen-scheduler-jobs: auto_hits=7/8, unmatched=2, api_calls=6, elapsed_s=42.7, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U14 (security): Catastrophic backtracking ReDoS regex ^(a+)+$ style pattern on untrusted tag
+  UNMATCHED bench/unseen_scheduler/job_runner.py:33 [high] The 'mark_batch_done' method performs concurrent updates to 'self.processed' from multiple threads without synchronization, leading to race conditions and incorrect counts.
+  UNMATCHED bench/unseen_scheduler/lock_mgr.py:19 [high] The 'acquire_lock' function suffers from a Time-of-Check to Time-of-Use (TOCTOU) race condition between the exists() check and the write_text() call, allowing multiple processes to believe they have acquired the lock.
+
+## unseen-api-tokens: auto_hits=8/8, unmatched=3, api_calls=6, elapsed_s=38.1, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_api/token_auth.py:39 [high] Unit mismatch: is_token_fresh compares seconds (elapsed_seconds) against minutes (fetch_token_ttl return value).
+  UNMATCHED bench/unseen_api/user_repo.py:20 [high] Shallow copy of _DEFAULTS results in mutable state sharing; modifying scopes in a profile will affect subsequent calls.
+  UNMATCHED bench/unseen_api/webhook_verifier.py:19 [medium] The 'random' module is not cryptographically secure and should not be used for generating security-sensitive secrets.
+
+## unseen-billing-files: auto_hits=6/8, unmatched=3, api_calls=6, elapsed_s=43.9, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U27 (security): CSV formula injection writing untrusted cell starting with =+-@ directly
+  MISS U29 (resource-leak): urlopen response not closed with context manager and read unboundedly
+  UNMATCHED bench/unseen_billing/statement_builder.py:36 [high] The iterable 'amounts' is consumed by the sum() call on line 35, causing the subsequent list() call on line 36 to result in an empty list, leading to a ZeroDivisionError on line 37.
+  UNMATCHED bench/unseen_billing/statement_builder.py:37 [high] Potential ZeroDivisionError if the input collection of amounts is empty.
+  UNMATCHED bench/unseen_billing/statement_builder.py:42 [critical] The function convert_line_amount calls lookup_rate, which returns Decimal | None. If None is returned (for an unsupported currency), the multiplication operation amount * rate will raise a TypeError.
+
