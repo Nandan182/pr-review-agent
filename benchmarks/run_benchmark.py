@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import math
 import os
 import re
 import shutil
@@ -64,10 +65,19 @@ def _git_cmd(git_bin: str, *args: str) -> list[str]:
 class _CountingGeminiClient(GeminiClient):
     """GeminiClient wrapper that counts individual model API attempts and retries per pass."""
 
-    def __init__(self, config: Config, *, max_call_attempts: int = 1) -> None:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        max_call_attempts: int = 1,
+        inter_call_delay: float = 0.0,
+    ) -> None:
         super().__init__(config)
+        if not math.isfinite(inter_call_delay) or inter_call_delay < 0.0:
+            raise ValueError("inter_call_delay must be a finite float >= 0.0")
         self.api_calls = 0
         self._max_call_attempts = max(1, max_call_attempts)
+        self._inter_call_delay = float(inter_call_delay)
 
     def _call_model(
         self,
@@ -78,6 +88,8 @@ class _CountingGeminiClient(GeminiClient):
         system_instruction: str | None = None,
         response_schema: dict[str, Any] = FINDINGS_RESPONSE_SCHEMA,
     ) -> tuple[int, bytes]:
+        if self.api_calls > 0 and self._inter_call_delay > 0:
+            time.sleep(self._inter_call_delay)
         self.api_calls += 1
         if system_instruction is None:
             return super()._call_model(
@@ -100,7 +112,8 @@ class _CountingGeminiClient(GeminiClient):
         *,
         system_instruction: str | None = None,
     ) -> Any:
-        delays = (8, 15, 25, 40)
+        short_delays = (8, 15, 25, 40)
+        rate_limit_delays = (65, 90, 120)
         last_exc: Exception | None = None
         for attempt in range(1, self._max_call_attempts + 1):
             try:
@@ -115,6 +128,11 @@ class _CountingGeminiClient(GeminiClient):
                     flush=True,
                 )
                 if attempt < self._max_call_attempts:
+                    delays = (
+                        rate_limit_delays
+                        if isinstance(exc, LLMAPIError) and exc.status_code == 429
+                        else short_delays
+                    )
                     wait_s = delays[min(attempt - 1, len(delays) - 1)]
                     print(f"[llm-pass] backing off {wait_s}s...", file=sys.stderr, flush=True)
                     time.sleep(wait_s)
@@ -409,8 +427,13 @@ def _call_with_backoff(
     file_contents: dict[str, str],
     config: Config,
     max_attempts: int,
+    inter_call_delay: float = 0.0,
 ) -> tuple[Any, int]:
-    counting_llm = _CountingGeminiClient(config, max_call_attempts=max_attempts)
+    counting_llm = _CountingGeminiClient(
+        config,
+        max_call_attempts=max_attempts,
+        inter_call_delay=inter_call_delay,
+    )
     out = review_pull_request(
         meta.repo,
         meta.number,
@@ -482,8 +505,12 @@ def main() -> int:
     parser.add_argument("--static-hints", action="store_true")
     parser.add_argument("--verify-pass", action="store_true")
     parser.add_argument("--max-attempts", type=int, default=4)
+    parser.add_argument("--inter-call-delay", type=float, default=0.0)
     parser.add_argument("--only", action="append", default=[])
     args = parser.parse_args()
+
+    if not math.isfinite(args.inter_call_delay) or args.inter_call_delay < 0.0:
+        parser.error("--inter-call-delay must be a finite float >= 0.0")
 
     api_key = _load_dotenv_key()
     if not api_key:
@@ -551,7 +578,9 @@ def main() -> int:
         "",
     ]
 
-    for pr_key, spec in pr_map.items():
+    for pr_idx, (pr_key, spec) in enumerate(pr_map.items()):
+        if pr_idx > 0 and args.inter_call_delay > 0:
+            time.sleep(args.inter_call_delay)
         pr_num, title, body = _resolve_pr_meta(pr_key, spec)
         branch = spec["branch"]
         git_ref = f"{args.ref_prefix}{branch}" if args.ref_prefix else branch
@@ -568,7 +597,15 @@ def main() -> int:
         )
         print(f"=== Running {pr_key} ({branch}, {len(files)} files, {len(spec['bugs'])} bugs) ===", flush=True)
         t0 = time.monotonic()
-        out, api_calls = _call_with_backoff(pr_key, meta, files, file_contents, config, args.max_attempts)
+        out, api_calls = _call_with_backoff(
+            pr_key,
+            meta,
+            files,
+            file_contents,
+            config,
+            args.max_attempts,
+            inter_call_delay=args.inter_call_delay,
+        )
         elapsed_s = round(time.monotonic() - t0, 1)
 
         finding_dicts = [

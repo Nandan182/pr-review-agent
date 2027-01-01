@@ -205,3 +205,89 @@ def test_clean_control_symbol_resolution_via_ast() -> None:
         file_contents={"src/repo.py": source},
     )
     assert scored_fp["clean_control_fp"] == 2
+
+
+def test_counting_gemini_client_inter_call_delay_skips_first_call() -> None:
+    from unittest.mock import patch
+
+    import pytest
+
+    from pr_review_agent.config import Config
+
+    runner = _load_runner()
+    cfg = Config(gemini_api_key="fake-key-only")
+    with pytest.raises(ValueError, match="inter_call_delay"):
+        runner._CountingGeminiClient(cfg, inter_call_delay=-1.0)
+    with pytest.raises(ValueError, match="inter_call_delay"):
+        runner._CountingGeminiClient(cfg, inter_call_delay=float("nan"))
+
+    client = runner._CountingGeminiClient(cfg, inter_call_delay=15.0)
+    with (
+        patch.object(runner.GeminiClient, "_call_model", return_value=(200, b"{}")),
+        patch.object(runner.time, "sleep") as sleep_mock,
+    ):
+        client._call_model("gemini-3-flash-preview", "p1")
+        assert sleep_mock.call_count == 0
+        client._call_model("gemini-3-flash-preview", "p2")
+        client._call_model("gemini-3-flash-preview", "p3")
+    assert [c.args[0] for c in sleep_mock.call_args_list] == [15.0, 15.0]
+    assert client.api_calls == 3
+
+
+def test_counting_gemini_client_429_uses_long_backoff_and_503_timeout_use_short() -> None:
+    from unittest.mock import patch
+
+    import pytest
+
+    from pr_review_agent.config import Config
+
+    runner = _load_runner()
+    cfg = Config(gemini_api_key="fake-key-only")
+
+    client_429 = runner._CountingGeminiClient(cfg, max_call_attempts=3)
+    err_429 = runner.LLMAPIError("HTTP 429", status_code=429)
+    with (
+        patch.object(runner.GeminiClient, "review", side_effect=err_429),
+        patch.object(runner.time, "sleep") as sleep_429,
+        pytest.raises(RuntimeError, match="All 3 pass attempts failed"),
+    ):
+        client_429.review("prompt")
+    assert [c.args[0] for c in sleep_429.call_args_list] == [65, 90]
+
+    client_503 = runner._CountingGeminiClient(cfg, max_call_attempts=3)
+    err_503 = runner.LLMAPIError("HTTP 503", status_code=503)
+    with (
+        patch.object(runner.GeminiClient, "review", side_effect=err_503),
+        patch.object(runner.time, "sleep") as sleep_503,
+        pytest.raises(RuntimeError, match="All 3 pass attempts failed"),
+    ):
+        client_503.review("prompt")
+    assert [c.args[0] for c in sleep_503.call_args_list] == [8, 15]
+
+    client_timeout = runner._CountingGeminiClient(cfg, max_call_attempts=3)
+    err_timeout = runner.LLMAPIError("timeout", is_timeout=True)
+    with (
+        patch.object(runner.GeminiClient, "review", side_effect=err_timeout),
+        patch.object(runner.time, "sleep") as sleep_timeout,
+        pytest.raises(RuntimeError, match="All 3 pass attempts failed"),
+    ):
+        client_timeout.review("prompt")
+    assert [c.args[0] for c in sleep_timeout.call_args_list] == [8, 15]
+
+
+def test_main_rejects_negative_inter_call_delay() -> None:
+    from unittest.mock import patch
+
+    import pytest
+
+    runner = _load_runner()
+    with (
+        patch.object(
+            runner.sys,
+            "argv",
+            ["run_benchmark.py", "--key-file", "k.json", "--out-prefix", "o", "--inter-call-delay", "-0.5"],
+        ),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        runner.main()
+    assert exc_info.value.code == 2

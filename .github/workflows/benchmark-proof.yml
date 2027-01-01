@@ -37,7 +37,7 @@ jobs:
     name: Run public benchmark proof
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
 
@@ -80,6 +80,7 @@ jobs:
             --review-mode "${PROOF_MODE}" \
             "${extra_args[@]}" \
             --max-attempts 3 \
+            --inter-call-delay 15 \
             --out-prefix proof-out/existing-32
           python benchmarks/run_benchmark.py \
             --key-file benchmarks/unseen32_answer_key.json \
@@ -90,6 +91,7 @@ jobs:
             --review-mode "${PROOF_MODE}" \
             "${extra_args[@]}" \
             --max-attempts 3 \
+            --inter-call-delay 15 \
             --out-prefix proof-out/unseen-32
 
       - name: Upload benchmark proof artifact
