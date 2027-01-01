@@ -1,0 +1,29 @@
+# Benchmark Run: docs/evidence/v3-r1-multi-unseen32
+# Key file: benchmarks/unseen32_answer_key.json
+# Base ref: debefc1
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## unseen-inventory-orders: auto_hits=8/8, unmatched=6, api_calls=5, elapsed_s=33.1, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_inventory/order_service.py:26 [medium] Modifying a list while iterating over it in prune_empty_items will skip elements and may lead to index errors or incorrect pruning.
+  UNMATCHED bench/unseen_inventory/order_service.py:28 [medium] Modifying a list while iterating over it in prune_empty_items will lead to skipped elements or index errors.
+  UNMATCHED bench/unseen_inventory/order_service.py:46 [critical] The function reserve_stock returns a tuple, which always evaluates to true in a boolean context, causing place_order to always return True regardless of stock availability.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:30 [medium] The transfer_quantity function lacks a rollback mechanism in its exception handler, potentially leaving the database in an inconsistent state if the second update fails.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:31 [medium] Transaction is initiated with 'BEGIN' but not rolled back in the exception handler.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:36 [medium] Missing rollback on error in 'transfer_quantity': failing to roll back a transaction leaves it open, potentially blocking subsequent database operations.
+
+## unseen-scheduler-jobs: auto_hits=7/8, unmatched=1, api_calls=5, elapsed_s=37.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U14 (security): Catastrophic backtracking ReDoS regex ^(a+)+$ style pattern on untrusted tag
+  UNMATCHED bench/unseen_scheduler/job_runner.py:48 [medium] The 'finally' block returns a value, which silently masks any exceptions raised during the execution of 'fn()'.
+
+## unseen-api-tokens: auto_hits=8/8, unmatched=4, api_calls=5, elapsed_s=34.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_api/user_repo.py:20 [high] The '_DEFAULTS' dictionary is a mutable global variable. Since it contains a list ('scopes'), calling 'dict.copy()' only performs a shallow copy, meaning 'build_user_profile' unintentionally modifies the shared global state when appending to the list.
+  UNMATCHED bench/unseen_api/user_repo.py:23 [high] The list modification 'profile['scopes'].append(extra_scope)' modifies the shared '_DEFAULTS' dictionary because the copy is shallow.
+  UNMATCHED bench/unseen_api/webhook_verifier.py:17 [medium] Uses 'random' module for secrets generation which is not cryptographically secure.
+  UNMATCHED bench/unseen_api/webhook_verifier.py:19 [high] Insecure random generator 'random' used for cryptographic secret generation.
+
+## unseen-billing-files: auto_hits=6/8, unmatched=1, api_calls=5, elapsed_s=38.4, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U27 (security): CSV formula injection writing untrusted cell starting with =+-@ directly
+  MISS U29 (resource-leak): urlopen response not closed with context manager and read unboundedly
+  UNMATCHED bench/unseen_billing/statement_builder.py:42 [critical] The convert_line_amount function does not handle the case where lookup_rate returns None (e.g. for 'GBP'), which will cause a TypeError when multiplying a Decimal by None.
+

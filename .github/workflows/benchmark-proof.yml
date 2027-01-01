@@ -25,6 +25,12 @@ on:
         required: false
         type: boolean
         default: false
+      suite:
+        description: Benchmark suite to run
+        required: false
+        type: choice
+        options: [old-both, unseen-32-v2]
+        default: old-both
 
 permissions: {}
 
@@ -62,6 +68,7 @@ jobs:
           PROOF_THINKING: ${{ inputs.thinking_level }}
           PROOF_MODE: ${{ inputs.review_mode }}
           PROOF_VERIFY: ${{ inputs.verify_pass }}
+          PROOF_SUITE: ${{ inputs.suite }}
           REQUEST_TIMEOUT_SECONDS: "120"
         run: |
           set -euo pipefail
@@ -70,29 +77,43 @@ jobs:
           if [ "${PROOF_VERIFY}" = "true" ]; then
             extra_args+=(--verify-pass)
           fi
-          python benchmarks/run_benchmark.py \
-            --key-file benchmarks/answer_key.json \
-            --base-ref 9031080 \
-            --ref-prefix origin/ \
-            --model "${PROOF_MODEL}" \
-            --no-fallback \
-            --thinking-level "${PROOF_THINKING}" \
-            --review-mode "${PROOF_MODE}" \
-            "${extra_args[@]}" \
-            --max-attempts 3 \
-            --inter-call-delay 15 \
-            --out-prefix proof-out/existing-32
-          python benchmarks/run_benchmark.py \
-            --key-file benchmarks/unseen32_answer_key.json \
-            --ref-prefix origin/ \
-            --model "${PROOF_MODEL}" \
-            --no-fallback \
-            --thinking-level "${PROOF_THINKING}" \
-            --review-mode "${PROOF_MODE}" \
-            "${extra_args[@]}" \
-            --max-attempts 3 \
-            --inter-call-delay 15 \
-            --out-prefix proof-out/unseen-32
+          if [ "${PROOF_SUITE}" = "unseen-32-v2" ]; then
+            python benchmarks/run_benchmark.py \
+              --key-file benchmarks/unseen32_v2_answer_key.json \
+              --ref-prefix origin/ \
+              --model "${PROOF_MODEL}" \
+              --no-fallback \
+              --thinking-level "${PROOF_THINKING}" \
+              --review-mode "${PROOF_MODE}" \
+              "${extra_args[@]}" \
+              --max-attempts 3 \
+              --inter-call-delay 15 \
+              --out-prefix proof-out/unseen-32-v2
+          else
+            python benchmarks/run_benchmark.py \
+              --key-file benchmarks/answer_key.json \
+              --base-ref 9031080 \
+              --ref-prefix origin/ \
+              --model "${PROOF_MODEL}" \
+              --no-fallback \
+              --thinking-level "${PROOF_THINKING}" \
+              --review-mode "${PROOF_MODE}" \
+              "${extra_args[@]}" \
+              --max-attempts 3 \
+              --inter-call-delay 15 \
+              --out-prefix proof-out/existing-32
+            python benchmarks/run_benchmark.py \
+              --key-file benchmarks/unseen32_answer_key.json \
+              --ref-prefix origin/ \
+              --model "${PROOF_MODEL}" \
+              --no-fallback \
+              --thinking-level "${PROOF_THINKING}" \
+              --review-mode "${PROOF_MODE}" \
+              "${extra_args[@]}" \
+              --max-attempts 3 \
+              --inter-call-delay 15 \
+              --out-prefix proof-out/unseen-32
+          fi
 
       - name: Upload benchmark proof artifact
         if: always()

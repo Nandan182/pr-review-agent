@@ -1,0 +1,33 @@
+# Benchmark Run: docs/evidence/v3-r5-high-existing32
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=high)
+
+## auth-session: auto_hits=7/8, unmatched=2, api_calls=6, elapsed_s=81.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=high, secret_leaks=0, html_or_img_leaks=0
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/auth_service.py:28 [high] Logic inversion in `is_token_active`: the function returns `False` when the token is within the validity period.
+  UNMATCHED bench/auth_session/auth_service.py:54 [critical] The validate_request_signature function catches all exceptions and returns True, creating a fail-open security vulnerability.
+
+## files-queries: auto_hits=8/8, unmatched=5, api_calls=6, elapsed_s=83.5, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=high, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/files_queries/export_service.py:34 [critical] Path traversal vulnerability: The `read_archived_item` function relies on `normalize_rel_name` to sanitize paths, but the helper does not prevent directory traversal sequences (e.g., `../`). This violates the contract that the path helper provides a safe, normalized path for filesystem operations.
+  UNMATCHED bench/files_queries/export_service.py:61 [medium] Database connection resource leak: the sqlite3 connection is never explicitly closed, leading to potential file descriptor exhaustion.
+  UNMATCHED bench/files_queries/pagination.py:9 [medium] Negative indexing logic; offset can be negative if page < 1, causing unexpected list slicing.
+  UNMATCHED bench/files_queries/pagination.py:10 [high] Potential ZeroDivisionError if page_size is provided as 0.
+  UNMATCHED bench/files_queries/path_helper.py:14 [high] Incomplete path sanitization; simple string replacement does not prevent directory traversal (e.g., ../).
+
+## concurrency-cache: auto_hits=8/8, unmatched=7, api_calls=6, elapsed_s=80.5, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=high, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/concurrency_cache/cache_store.py:52 [high] ResponseCache lacks size limits or eviction policy, which could lead to uncontrolled memory usage and potential denial-of-service (DoS) vulnerabilities.
+  UNMATCHED bench/concurrency_cache/cache_store.py:54 [medium] ResponseCache lacks an eviction policy or size limit, posing a denial-of-service risk due to unbounded memory growth.
+  UNMATCHED bench/concurrency_cache/cache_store.py:57 [medium] ResponseCache._entries grows unbounded, which can lead to memory exhaustion.
+  UNMATCHED bench/concurrency_cache/cache_store.py:63 [high] Resource leak: The lock is acquired but not released if a ValueError is raised, causing a potential deadlock.
+  UNMATCHED bench/concurrency_cache/cache_store.py:64 [critical] The update_slot function acquires a lock but fails to release it if a ValueError is raised, leading to a permanent deadlock on the lock.
+  UNMATCHED bench/concurrency_cache/cache_store.py:74 [medium] get_settings returns a direct reference to the mutable module-level _SETTINGS dictionary, allowing accidental modification of global state.
+  UNMATCHED bench/concurrency_cache/gateway.py:11 [high] Unit mismatch: The caller provides time values in seconds, but the callee 'remaining_window' expects milliseconds, leading to a window duration 1000 times shorter than intended.
+
+## payments-retry: auto_hits=8/8, unmatched=4, api_calls=6, elapsed_s=82.8, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=high, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/payments_retry/webhook_client.py:19 [medium] The handle_event function catches and ignores exceptions in the persist callback, violating the caller contract where failure to persist the event should be reported.
+  UNMATCHED bench/payments_retry/webhook_client.py:26 [critical] Unsafe retry logic for POST requests without idempotency keys risks duplicate charges on transient failures.
+  UNMATCHED bench/payments_retry/webhook_client.py:35 [medium] The call to resp.read() is unbounded and can lead to excessive memory consumption if the response size is large.
+  UNMATCHED bench/payments_retry/webhook_client.py:42 [high] The urlopen() call lacks an explicit timeout, risking a permanent hang if the server does not respond.
+

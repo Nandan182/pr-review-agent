@@ -1,0 +1,28 @@
+# Benchmark Run: docs/evidence/v3-r2-verify-unseen32
+# Key file: benchmarks/unseen32_answer_key.json
+# Base ref: debefc1
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## unseen-inventory-orders: auto_hits=8/8, unmatched=4, api_calls=6, elapsed_s=39.9, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_inventory/order_service.py:21 [high] Mass assignment vulnerability: 'setattr' allows arbitrary attributes of the 'order' object to be modified by untrusted 'payload' input.
+  UNMATCHED bench/unseen_inventory/order_service.py:28 [medium] Mutating a list while iterating over it leads to skipped elements.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:22 [medium] Race condition in reserve_stock. The quantity could change between the initial SELECT and the UPDATE operation.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:36 [high] Transaction error handling is missing a rollback. If an exception occurs, the transaction remains open, leading to resource leaks or deadlocks.
+
+## unseen-scheduler-jobs: auto_hits=7/8, unmatched=0, api_calls=6, elapsed_s=46.0, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U14 (security): Catastrophic backtracking ReDoS regex ^(a+)+$ style pattern on untrusted tag
+
+## unseen-api-tokens: auto_hits=8/8, unmatched=4, api_calls=6, elapsed_s=38.7, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_api/token_auth.py:39 [high] Unit mismatch: elapsed_seconds is being compared against a duration (fetch_token_ttl) measured in minutes.
+  UNMATCHED bench/unseen_api/user_repo.py:20 [high] The dictionary _DEFAULTS contains a mutable list (scopes), and .copy() only performs a shallow copy, leading to side effects on the original _DEFAULTS object when appending to the list.
+  UNMATCHED bench/unseen_api/user_repo.py:23 [high] The 'build_user_profile' function modifies the mutable '_DEFAULTS' dictionary via the shared list object in 'scopes'.
+  UNMATCHED bench/unseen_api/webhook_verifier.py:19 [medium] Use of weak, non-cryptographically secure random generator (random.choice) for secrets.
+
+## unseen-billing-files: auto_hits=6/8, unmatched=3, api_calls=6, elapsed_s=40.1, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U27 (security): CSV formula injection writing untrusted cell starting with =+-@ directly
+  MISS U29 (resource-leak): urlopen response not closed with context manager and read unboundedly
+  UNMATCHED bench/unseen_billing/export_io.py:32 [critical] Unsafe extraction of zip archive members permits zip slip directory traversal attacks.
+  UNMATCHED bench/unseen_billing/statement_builder.py:37 [high] The function average_charge can raise ZeroDivisionError if the input iterable is empty, as count will be 0.
+  UNMATCHED bench/unseen_billing/statement_builder.py:42 [high] The function convert_line_amount calls lookup_rate which returns Decimal | None, but fails to handle the None case, leading to a TypeError during multiplication.
+

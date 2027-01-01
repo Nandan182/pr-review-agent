@@ -1,0 +1,25 @@
+# Benchmark Run: docs/evidence/v3-r3-ast-unseen32
+# Key file: benchmarks/unseen32_answer_key.json
+# Base ref: debefc1
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## unseen-inventory-orders: auto_hits=7/8, unmatched=3, api_calls=6, elapsed_s=37.8, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U06 (cross-file): Cross-file: tax_rate_bps returns basis points (0-10000), apply_tax divides by 100 instead of 10000
+  UNMATCHED bench/unseen_inventory/order_service.py:33 [high] The code uses 'is' for string and integer comparison, which is unreliable in Python (CPython may intern small strings/ints but this is not guaranteed behavior for all values).
+  UNMATCHED bench/unseen_inventory/stock_repo.py:21 [high] The reserve_stock function has a check-then-act race condition. The check (L22-L23) and the update (L26) are not performed atomically.
+  UNMATCHED bench/unseen_inventory/stock_repo.py:36 [low] The catch-all except block in transfer_quantity does not explicitly rollback the transaction upon failure.
+
+## unseen-scheduler-jobs: auto_hits=8/8, unmatched=0, api_calls=6, elapsed_s=44.7, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
+## unseen-api-tokens: auto_hits=8/8, unmatched=4, api_calls=6, elapsed_s=40.2, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_api/token_auth.py:39 [medium] The is_token_fresh function compares seconds to minutes, causing incorrect token validation logic.
+  UNMATCHED bench/unseen_api/user_repo.py:20 [high] Mutable default argument is shared across function calls.
+  UNMATCHED bench/unseen_api/user_repo.py:23 [high] Shared mutable state: _DEFAULTS['scopes'] is modified by the .append() method, affecting all future function calls.
+  UNMATCHED bench/unseen_api/webhook_verifier.py:19 [medium] Use of 'random' module for secret generation is not cryptographically secure.
+
+## unseen-billing-files: auto_hits=7/8, unmatched=2, api_calls=6, elapsed_s=43.1, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U29 (resource-leak): urlopen response not closed with context manager and read unboundedly
+  UNMATCHED bench/unseen_billing/statement_builder.py:37 [medium] The average_charge function performs division without checking if the input is empty, leading to ZeroDivisionError.
+  UNMATCHED bench/unseen_billing/statement_builder.py:42 [high] The function convert_line_amount calls lookup_rate which can return None, but the result is used in multiplication which raises a TypeError.
+

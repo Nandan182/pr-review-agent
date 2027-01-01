@@ -1,0 +1,23 @@
+# Benchmark Run: docs/evidence/v3-r0-baseline-unseen32
+# Key file: benchmarks/unseen32_answer_key.json
+# Base ref: debefc1
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## unseen-inventory-orders: auto_hits=5/8, unmatched=1, api_calls=1, elapsed_s=3.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U02 (security): Mass assignment via unfiltered setattr loop from untrusted dict
+  MISS U05 (edge-case): Truncating int(amount * 100) loses cents due to floating-point precision
+  MISS U06 (cross-file): Cross-file: tax_rate_bps returns basis points (0-10000), apply_tax divides by 100 instead of 10000
+  UNMATCHED bench/unseen_inventory/stock_repo.py:30 [high] transfer_quantity does not check if the source SKU has sufficient stock before performing the update, which may result in negative inventory.
+
+## unseen-scheduler-jobs: auto_hits=7/8, unmatched=0, api_calls=1, elapsed_s=4.2, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U14 (security): Catastrophic backtracking ReDoS regex ^(a+)+$ style pattern on untrusted tag
+
+## unseen-api-tokens: auto_hits=6/8, unmatched=0, api_calls=1, elapsed_s=2.1, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U20 (security): Open redirect using unvalidated next_url parameter
+  MISS U24 (cross-file): Cross-file: fetch_token_ttl returns minutes, is_token_fresh compares against elapsed seconds
+
+## unseen-billing-files: auto_hits=6/8, unmatched=0, api_calls=1, elapsed_s=4.3, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U27 (security): CSV formula injection writing untrusted cell starting with =+-@ directly
+  MISS U29 (resource-leak): urlopen response not closed with context manager and read unboundedly
+

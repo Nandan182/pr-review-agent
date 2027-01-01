@@ -1,0 +1,25 @@
+# Benchmark Run: docs/evidence/v3-r0-baseline-existing32
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=5/8, unmatched=1, api_calls=1, elapsed_s=3.7, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B05 (cross-file): Cross-file: lookup_session_state returns 'revoked' string, auth_service only rejects None
+  MISS B06 (cross-file): Cross-file: check_access returns dict {'allowed': False}, evaluated as truthy in if check_access(...)
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/role_policy.py:15 [medium] check_access returns a dict which is always truthy, causing authorize_action to incorrectly allow all actions.
+
+## files-queries: auto_hits=6/8, unmatched=1, api_calls=1, elapsed_s=2.4, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B15 (cross-file): Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it
+  MISS B16 (edge-case): build_page allows page <= 0 (negative slice) and page_size <= 0 (ZeroDivisionError)
+  UNMATCHED bench/files_queries/export_service.py:34 [high] Path Traversal vulnerability in read_archived_item. normalize_rel_name only sanitizes separators but does not prevent absolute paths or '..' traversal.
+
+## concurrency-cache: auto_hits=8/8, unmatched=0, api_calls=1, elapsed_s=4.7, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
+## payments-retry: auto_hits=5/8, unmatched=1, api_calls=1, elapsed_s=4.0, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B25 (logic): Floating-point arithmetic for money in compute_subtotal instead of Decimal/cents
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+  MISS B28 (edge-case): process_refund allows refund_cents <= 0 (negative refund increases balance)
+  UNMATCHED bench/payments_retry/webhook_client.py:35 [medium] Reading the entire response body with resp.read() without a size limit can cause memory exhaustion.
+

@@ -1,0 +1,29 @@
+# Benchmark Run: docs/evidence/v3-r2-verify-existing32
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: fdd9724
+# Model: gemini-3.1-flash-lite (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=7/8, unmatched=2, api_calls=6, elapsed_s=39.9, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/auth_service.py:16 [critical] Timing attack vulnerability in verify_bearer: standard string comparison is not constant-time.
+  UNMATCHED bench/auth_session/auth_service.py:54 [critical] The function validate_request_signature catches all exceptions and returns True, failing open on any signature validation error.
+
+## files-queries: auto_hits=7/8, unmatched=4, api_calls=6, elapsed_s=42.4, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B15 (cross-file): Cross-file: normalize_rel_name does not strip leading slash or '..'; export_service trusts it
+  UNMATCHED bench/files_queries/export_service.py:34 [high] Path traversal vulnerability: 'raw_name' is only partially sanitized and used to open a file in a sensitive location.
+  UNMATCHED bench/files_queries/export_service.py:35 [high] Path traversal vulnerability: read_archived_item allows arbitrary file access via raw_name.
+  UNMATCHED bench/files_queries/export_service.py:61 [medium] The database connection opened in count_rows is never explicitly closed, potentially leading to connection/file descriptor leaks.
+  UNMATCHED bench/files_queries/pagination.py:10 [medium] Potential ZeroDivisionError if page_size is 0.
+
+## concurrency-cache: auto_hits=8/8, unmatched=5, api_calls=6, elapsed_s=44.5, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/concurrency_cache/cache_store.py:57 [medium] The ResponseCache stores data indefinitely, leading to potential memory exhaustion over time.
+  UNMATCHED bench/concurrency_cache/cache_store.py:64 [high] The update_slot function acquires a lock manually without a try-finally block, which could lead to a permanent deadlock if an exception occurs.
+  UNMATCHED bench/concurrency_cache/cache_store.py:74 [medium] get_settings returns a reference to the mutable _SETTINGS dictionary, allowing external code to modify global configuration.
+  UNMATCHED bench/concurrency_cache/gateway.py:11 [high] Unit mismatch: is_rate_limited passes seconds (from time.time()) to remaining_window which is documented to expect milliseconds.
+  UNMATCHED bench/concurrency_cache/rate_limiter.py:8 [medium] The parameters in remaining_window are named with '_ms' suffix, but caller and logic treat them as seconds.
+
+## payments-retry: auto_hits=7/8, unmatched=1, api_calls=6, elapsed_s=46.2, model=gemini-3.1-flash-lite, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B31 (cross-file): Cross-file: discount.get_discount returns percentage 0-100, invoice treats it as fraction 0-1
+  UNMATCHED bench/payments_retry/webhook_client.py:35 [medium] The call to resp.read() in submit_charge does not limit the number of bytes read, which can lead to memory exhaustion if a malicious server sends a massive payload.
+
