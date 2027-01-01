@@ -1,0 +1,26 @@
+# Benchmark Run: proof-out/existing-32
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: 3ad762e
+# Model: gemini-3-flash-preview (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=7/8, unmatched=1, api_calls=2, elapsed_s=51.1, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+  UNMATCHED bench/auth_session/auth_service.py:54 [critical] The signature verification logic fails open by returning True if an exception occurs during the verification process.
+
+## files-queries: auto_hits=8/8, unmatched=5, api_calls=2, elapsed_s=116.0, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/files_queries/export_service.py:29 [medium] Unbounded memory usage: handle.read() reads the entire file into memory at once, which can lead to memory exhaustion (Denial of Service) if the file is large.
+  UNMATCHED bench/files_queries/export_service.py:35 [high] Path traversal vulnerability: 'rel' path is not properly sanitized against parent directory references.
+  UNMATCHED bench/files_queries/export_service.py:36 [medium] Unbounded memory usage: handle.read() reads the entire file into memory, potentially causing memory exhaustion for large archived items.
+  UNMATCHED bench/files_queries/export_service.py:44 [medium] Potential argument injection: Although shell=False is used, if out_file or target_dir start with a dash, they may be interpreted as command-line options (flags) by the tar command.
+  UNMATCHED bench/files_queries/pagination.py:10 [medium] Invalid input handling for page_size: If page_size is 0, a ZeroDivisionError occurs. If it is negative, total_pages and the slicing logic will produce mathematically incorrect results.
+
+## concurrency-cache: auto_hits=7/8, unmatched=1, api_calls=3, elapsed_s=177.8, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B19 (logic): Mutable default argument tags: list[str] = [] in record_tag
+  UNMATCHED bench/concurrency_cache/cache_store.py:73 [low] The 'get_settings' function returns a direct reference to the global mutable dictionary '_SETTINGS', allowing external code to modify the shared configuration.
+
+## payments-retry: auto_hits=6/8, unmatched=1, api_calls=4, elapsed_s=231.0, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+  MISS B31 (cross-file): Cross-file: discount.get_discount returns percentage 0-100, invoice treats it as fraction 0-1
+  UNMATCHED bench/payments_retry/webhook_client.py:35 [medium] Calling .read() on a response without a size limit can cause memory exhaustion if the remote server returns an unexpectedly large payload.
+

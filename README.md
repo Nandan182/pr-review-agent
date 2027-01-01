@@ -62,7 +62,7 @@ $env:PYTHONPATH = "src"
 | CI [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) — Existing / Unseen 32 | `gemini-3-flash-preview` (`verify=false`) | **28/32** / **31/32** | **0/12** / **0/12** | **4/4** / **4/4** | [existing](docs/evidence/proof-52274061244-existing-32.log), [unseen](docs/evidence/proof-52274061244-unseen-32.log) |
 | CI [`53110932352`](https://github.com/Nandan182/pr-review-agent/actions/runs/53110932352) — Existing / Unseen 32 | `gemini-3-flash-preview` (`verify=true`, `15s` delay) | **30/32** / **30/32** | **0/12** / **0/12** | **4/4** / **4/4** | [existing](docs/evidence/proof-53110932352-existing-32.log), [unseen](docs/evidence/proof-53110932352-unseen-32.log) |
 
-After `53110932352`, commit `fd38cfb` changed the optional verification pass to an additive merge so pass 2 cannot drop pass 1 findings (unit-tested only, not yet re-run live).
+After `53110932352`, commit `fd38cfb` changed the optional verification pass to an additive merge so pass 2 cannot drop pass 1 findings. One live run (53114712790, existing-32 only) scored 28/32 (auto) with 1 clean false positive; the unseen set did not finish ([log](docs/evidence/proof-53114712790-existing-32.log), [JSON](docs/evidence/proof-53114712790-existing-32.json)).
 
 ### Test-Integrity Checker (Rules-Only Highlights)
 
