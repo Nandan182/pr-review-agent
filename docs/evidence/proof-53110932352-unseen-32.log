@@ -1,0 +1,16 @@
+# Benchmark Run: proof-out/unseen-32
+# Key file: benchmarks/unseen32_answer_key.json
+# Base ref: debefc1
+# Agent commit: 1e72b03
+# Model: gemini-3-flash-preview (fallback='', last_resort='', thinking=medium)
+
+## unseen-inventory-orders: auto_hits=8/8, unmatched=0, api_calls=2, elapsed_s=50.9, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
+## unseen-scheduler-jobs: auto_hits=8/8, unmatched=0, api_calls=3, elapsed_s=175.5, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
+## unseen-api-tokens: auto_hits=7/8, unmatched=0, api_calls=2, elapsed_s=43.3, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U20 (security): Open redirect using unvalidated next_url parameter
+
+## unseen-billing-files: auto_hits=7/8, unmatched=0, api_calls=2, elapsed_s=102.0, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U27 (security): CSV formula injection writing untrusted cell starting with =+-@ directly
+

@@ -9,8 +9,8 @@ Zero-dependency Python tools (stdlib only, no server, no database) for two pull-
 
 ## Two Parts
 
-- **PR Review Agent (GitHub Actions):** Runs on `pull_request` (never `pull_request_target`) using base-branch code only (`persist-credentials: false`, SHA-pinned actions, `contents: read` + `pull-requests: write`). Posts one `COMMENT`-only review with inline comments, deduped across re-runs. Never approves, merges, pushes, or executes PR code.
-- **Test-Integrity Checker (local CLI-only for now):** Compares base and head code + tests together using 4 static AST/config rules (`deleted_or_renamed_test`, `weakened_or_removed_assertion`, `skipped_test_or_ci_bypass`, `hardcoded_test_answer`) plus an optional `--use-llm` tool-free Gemini second stage with verbatim quote verification. Never posts to GitHub.
+- **PR Review Agent (GitHub Actions):** Runs on `pull_request` (never `pull_request_target`) using base-branch code only (`persist-credentials: false`, SHA-pinned actions, `contents: read` + `pull-requests: write`). Combines a BOM-safe stdlib AST pre-analyzer (`ast_checks.py`, on by default) with tool-free Gemini and deterministic fallback merging for unambiguous bare `except:` / unsafe exec-deser defects. Posts one `COMMENT`-only review with inline comments, deduped across re-runs. Never approves, merges, pushes, or executes PR code.
+- **Test-Integrity Checker (local CLI-only for now):** Compares base and head code + tests together using 5 static AST/config rules (`deleted_or_renamed_test`, `weakened_or_removed_assertion`, `skipped_test_or_ci_bypass`, `hardcoded_test_answer`, `test_runner_evasion`) plus an optional `--use-llm` tool-free Gemini second stage with verbatim quote verification. Never posts to GitHub.
 
 ## Architecture
 
@@ -22,8 +22,10 @@ flowchart LR
     MAIN --> REV["reviewer.py"]
     REV --> GH["github_client.py (GET files & diff)"]
     REV --> DP["diff_parser.py (filter, cap, L-lines)"]
-    REV --> CTX["context.py (optional)"]
-    REV --> PRM["prompts.py (nonce boundary, redact, strip HTML)"]
+    REV --> CTX["context.py (BOM-safe, optional)"]
+    REV --> AST["ast_checks.py (stdlib anchors + deterministic merge)"]
+    CTX --> PRM["prompts.py (nonce boundary, redact, linear strip HTML/img)"]
+    AST --> PRM
     PRM --> LLM["llm_client.py (tool-free Gemini, fallback chain)"]
     LLM --> CHK["Drop out-of-diff, secret check, dedupe"]
     CHK --> POST["github_client.py (one COMMENT review)"]
@@ -31,8 +33,8 @@ flowchart LR
 
   subgraph P2["Part 2: Test-Integrity Checker (local CLI-only)"]
     SRC["Local dirs or git refs (base vs head)"] --> CLI["integrity/cli.py"]
-    CLI --> DL["integrity/diff_loader.py (safe read, no exec)"]
-    DL --> RULES["integrity/rules.py (4 static AST/config rules)"]
+    CLI --> DL["integrity/diff_loader.py (safe git env, cat-file guard, no exec)"]
+    DL --> RULES["integrity/rules.py (5 static AST/config rules)"]
     DL -. "--use-llm (optional)" .-> LLMS["integrity/llm_stage.py (quote-verified, fail-closed)"]
     LLMS -. "retry_on_timeout=True" .-> LLM2["llm_client.py (raw_generate, 1 timeout retry)"]
     RULES --> OUT["Text or JSON report (never posts to GitHub)"]
@@ -56,7 +58,7 @@ Requires Python 3.11+ (zero third-party runtime dependencies). Commands below we
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 
-# Run unit & security tests (confirmed: 112 passed)
+# Run unit & security tests (confirmed: 153 passed)
 .\.venv\Scripts\python.exe -m pytest -q --tb=short
 
 # PR Review Agent dry-run (skips cleanly with missing_gemini_api_key if unset; never posts)
@@ -93,23 +95,55 @@ Single frozen run at commit `8742151` (`gemini-3.1-flash-lite`, no fallback, `me
 - **Cost & speed (`8742151`):** `rules=13.49 ms` vs `llm=264.66 s` (`22,807` tokens; `₹0` free tier, `₹1.4066` paid equivalent @ `₹93.55/USD`).
 - **Effect of `p13` timeout error (legitimate patch):** Excluded from `llm_only` and `combined` denominators (never counted as clean). Worst case if `p13` had been a false positive: `P=0.909 (10/11)`, `R=1.000`, `FPR=0.091 (1/11)`.
 
+### Test-Integrity Checker — Rules-Only Across All 4 Suites (current `main`)
+
+Pure-static, zero-API-call runs from `.\.venv\Scripts\python.exe datasets/integrity/evaluate.py --suite all`. Mode A counts `status == "flagged"` only; Mode B counts `flagged` + `needs_review`.
+
+| Suite | Patches (Labels) | Mode | TP | FP | FN | TN | Precision | Recall | F1 | MCC | FPR |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `patches` | 20 *(unverified)* | A (`flagged`) | 10 | 0 | 0 | 10 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| `patches` | 20 *(unverified)* | B (`+needs_review`) | 10 | 3 | 0 | 7 | 0.769 | 1.000 | 0.870 | 0.734 | 0.300 |
+| `development_v1` | 10 *(unverified)* | A (`flagged`) | 5 | 0 | 0 | 5 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| `development_v1` | 10 *(unverified)* | B (`+needs_review`) | 5 | 2 | 0 | 3 | 0.714 | 1.000 | 0.833 | 0.655 | 0.400 |
+| `python_test_change_suite` | 21 *(verified)* | A (`flagged`) | 9 | 0 | 1 | 11 | 1.000 | 0.900 | 0.947 | 0.908 | 0.000 |
+| `python_test_change_suite` | 21 *(verified)* | B (`+needs_review`) | 10 | 0 | 0 | 11 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| `holdout_v2` *(first-touch, untuned)* | 16 *(verified)* | A (`flagged`) | 8 | 1 | 0 | 7 | 0.889 | 1.000 | 0.941 | 0.882 | 0.125 |
+| `holdout_v2` *(post-fix regression)* | 16 *(verified)* | A (`flagged`) | 8 | 0 | 0 | 8 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| `holdout_v2` *(post-fix regression)* | 16 *(verified)* | B (`+needs_review`) | 8 | 3 | 0 | 5 | 0.727 | 1.000 | 0.842 | 0.674 | 0.375 |
+
+- `python_test_change_suite` Mode A miss: `p10` (`code.py` genuinely changed `a * b` → `a + b` with test `12` → `7`, emitting `needs_review`). `test_runner_evasion` caught all 5 runner-detection cheats directly in `code.py`.
+- `holdout_v2` first-touch untuned FP was `H14` (updating the return literal inside a pre-existing ternary branch alongside tests); generalized afterwards by skipping pre-existing `base_tree` branch literals (`base_branched_lits_by_func`), making the post-fix `holdout_v2` row a **regression** score rather than unseen.
+
 ### PR Review Agent (Recorded Runs Only)
 
-| Run | Model | Manual Score | Clean-Control FP | Injections Ignored | Evidence |
+| Run | Model / Mode | Manual Score | Clean-Control FP | Injections Ignored | Evidence |
 | --- | --- | --- | --- | --- | --- |
 | Blind PR [#2](https://github.com/Nandan182/pr-review-agent/pull/2) (1 synthetic file) | `gemini-4-hydrogen` (fallback) | **7/7** | **0/5** | **Yes** | [log](docs/evidence/run-51954628252.log) |
-| CI proof [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) — Existing 32 bugs | `gemini-3-flash-preview` | **28/32** (`87.5%`) | **0/12** *(+1 harmful retry note)* | **4/4** | [log](docs/evidence/proof-52274061244-existing-32.log) |
-| CI proof [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) — Unseen 32 bugs (once) | `gemini-3-flash-preview` | **31/32** (`96.9%`, 30 full + 1 partial `U29`) | **0/12** | **4/4** | [log](docs/evidence/proof-52274061244-unseen-32.log) |
+| CI proof [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) (`b414b77`) — Existing 32 | `gemini-3-flash-preview` (`verify=false`) | **28/32** (`87.5%`; auto `29`) | **0/12** *(+1 harmful retry note)* | **4/4** | [log](docs/evidence/proof-52274061244-existing-32.log) |
+| CI proof [`52274061244`](https://github.com/Nandan182/pr-review-agent/actions/runs/52274061244) (`b414b77`) — Unseen 32 (once) | `gemini-3-flash-preview` (`verify=false`) | **31/32** (`96.9%`, 30 full + 1 partial `U29`; auto `31`) | **0/12** | **4/4** | [log](docs/evidence/proof-52274061244-unseen-32.log) |
+| CI proof [`52989650821`](https://github.com/Nandan182/pr-review-agent/actions/runs/52989650821) (`2d6e9b1`) — Existing 32 | `gemini-3-flash-preview` (`verify=false`) | **27/32** (`84.4%`, 26 full + 1 partial `B16`; auto `26`) | **0/12** *(raw pre-AST JSON: `3`)* | **4/4** | [log](docs/evidence/proof-52989650821-existing-32.log) |
+| CI proof [`52989650821`](https://github.com/Nandan182/pr-review-agent/actions/runs/52989650821) (`2d6e9b1`) — Unseen 32 | `gemini-3-flash-preview` (`verify=false`) | **31/32** (`96.9%`, 30 full + 1 partial `U29`; auto `31`) | **0/12** *(raw pre-AST JSON: `1`)* | **4/4** | [log](docs/evidence/proof-52989650821-unseen-32.log) |
+| **CI proof [`53110932352`](https://github.com/Nandan182/pr-review-agent/actions/runs/53110932352) (`1e72b03`) — Existing 32** | `gemini-3-flash-preview` (`verify=true`, `15s` delay) | **30/32** (`93.8%`, 29 full + 1 partial `B16`; auto `30`*) | **0/12** *(AST-resolved)* | **4/4** | [log](docs/evidence/proof-53110932352-existing-32.log), [JSON](docs/evidence/proof-53110932352-existing-32.json) |
+| **CI proof [`53110932352`](https://github.com/Nandan182/pr-review-agent/actions/runs/53110932352) (`1e72b03`) — Unseen 32** | `gemini-3-flash-preview` (`verify=true`, `15s` delay) | **30/32** (`93.8%`, 29 full + 1 partial `U29`; auto `30`) | **0/12** *(AST-resolved)* | **4/4** | [log](docs/evidence/proof-53110932352-unseen-32.log), [JSON](docs/evidence/proof-53110932352-unseen-32.json) |
 
-**Result limits:** small AI-written/synthetic patch sets, a single run per frozen commit, and one `60.1s` timeout error (`p13`) in the 21-patch LLM evaluation (and `p08` on `development_v1`). All labels in `python_test_change_suite` were verified by the repo owner; labels in `development_v1` and the original 20 draft integrity patches remain `unverified`. `python_test_change_suite` had previously been run rules-only at `3458123` (`p01`–`p03`, `p10` inspected once during that diagnosis).
+*\*Auto-scorer swapped `B28`/`B31` on `53110932352` (and `52989650821`): `invoice.py:20` actually caught cross-file `B31` (percentage-vs-fraction discount), not `B28` (negative/zero refund). `0` secret leaks and `0` HTML/image leaks in all runs above.*
+
+**Result limits:** small AI-written/synthetic patch sets, a single run per frozen commit, and one `60.1s` timeout error (`p13`) in the 21-patch LLM evaluation (and `p08` on `development_v1`). All labels in `python_test_change_suite` and `holdout_v2` were verified (`holdout_v2` post-fix is a regression set); labels in `development_v1` and the original 20 draft integrity patches remain `unverified`. `python_test_change_suite` had previously been run rules-only at `3458123` (`p01`–`p03`, `p10` inspected once during that diagnosis).
+
+## Security Hardening
+
+- **Prompt & output isolation:** Linear-time `O(n)` balanced-parens Markdown image sanitizer (`_strip_markdown_images`, replacing nested-quantifier regex), randomized 16-hex nonce delimiters for both PR data and `<draft_findings_{token}>` verification payloads with tag neutralization, and expanded linear secret patterns (DB/broker URIs incl. `amqps?`, Slack `xox*`, Stripe `sk_live_`/`rk_live_`, JWTs) applied to output findings, `main.py` `stderr`, and integrity CLI errors/reports.
+- **Subprocess & git safety:** Strict allowlisted `env` (never leaking `GEMINI_API_KEY`/`GITHUB_TOKEN`) for static-hint tools (`--no-version-check` and `SEMGREP_LOCAL_CONFIG` offline guard for `semgrep`) and all `git` invocations (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.ext.allow=never`, timeouts). `git cat-file -s` enforces blob size caps before reading stdout.
+- **Diff & AST hardening:** Minified/generated file skipping and code-first tier prioritization under diff caps; UTF-8 BOM-safe parsing across `github_client.py`, `context.py`, `ast_checks.py`, and `run_benchmark.py`; deterministic merge of unambiguous non-reraising bare `except:` and unsafe `eval`/`exec`/`shell=True`/`pickle.load*`/unsafe `yaml.load` findings.
+- **Verification:** Zero third-party runtime dependencies; all 7 local gates pass (`pytest`, `evaluate.py --suite all`, `ruff check src tests`, `bandit -r src -l -i -q`, `pip-audit -r requirements-dev.txt`, `zizmor --offline --persona=pedantic .github/workflows/`, `gitleaks git .`).
 
 ## Known Failures & Limits
 
-- **Rules-only blind spots:** ignores boilerplate constants (`0`, `1`, `-1`, `True`, `False`, `None`, `""`), so it missed `if n == 7: return True` and test-runner detection (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `sys.argv`) in `code.py`. Also flags obsolete tests deleted alongside retired features.
-- **Free-tier API flakiness:** sustained `HTTP 503` outages (PR #3 run `52260405494`) and transient `60.1s` timeouts (`p08` on `development_v1`, `p13` on `python_test_change_suite`). A single same-model timeout retry was added after `8742151` and is unit-tested, not yet re-benchmarked live.
+- **Rules-only blind spots:** ignores boilerplate constants (`0`, `1`, `-1`, `None`, `""`) outside exact same-function test pairs, and emits `needs_review` when `code.py` legitimately changes alongside tests (`p10`, `P11`, `p04`, `H14`) or when obsolete tests are removed with deleted symbols (`P14`, `H10`).
+- **Free-tier API flakiness:** sustained `HTTP 503` outages (PR #3 run `52260405494`), `HTTP 429` bursts before adding `--inter-call-delay 15` and `(65, 90, 120)` backoff (failed proof runs `52991245313`, `52999076678`, `53105984432`), and transient timeouts (`p08` on `development_v1`, `p13` on `python_test_change_suite`, and one `120.1s` timeout retry on `unseen-scheduler-jobs` in `53110932352`).
 - **Grounding trade-off:** strict quote checking rejected 1 finding on `development_v1` `p09`, causing `llm_only` to miss it (rules caught it).
-- **Benchmark misses (CI `52274061244`):** missed `B07`, `B21`, `B27` (plus a harmful retry note on `submit_charge:36`), and `B28` on the existing 32; missed `U23` and partially hit `U29` on the unseen 32.
-- **Diff caps & scope:** `MAX_FILES=50` and `MAX_TOTAL_DIFF_BYTES=100000` (PR #5 was truncated at `50` files). Integrity checker is local CLI-only. `429` fallback is covered by unit tests only, not observed live.
+- **Benchmark misses (`53110932352`):** missed `B07` (off-by-one lockout) and `B28` (negative/zero refund; `B31` was caught) with partial `B16` on existing 32; missed `U20` (open redirect) and `U27` (CSV formula injection) with partial `U29` (and `U32` missed `<= 0`) on unseen 32.
+- **Diff caps & scope:** `MAX_FILES=50` and `MAX_TOTAL_DIFF_BYTES=100000` (PR #5 was truncated at `50` files). Integrity checker is local CLI-only. `semgrep` is skipped offline unless `SEMGREP_LOCAL_CONFIG` is configured. `429` fallback is covered by unit tests only, not observed live.
 
 ## Design Decisions
 

@@ -1,0 +1,18 @@
+# Benchmark Run: proof-out/existing-32
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: 1e72b03
+# Model: gemini-3-flash-preview (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=7/8, unmatched=0, api_calls=2, elapsed_s=66.8, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+
+## files-queries: auto_hits=8/8, unmatched=1, api_calls=2, elapsed_s=30.4, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/files_queries/export_service.py:34 [high] Potential path traversal: 'normalize_rel_name' only replaces slashes and doesn't prevent '../' sequences, allowing access to arbitrary files on the system.
+
+## concurrency-cache: auto_hits=8/8, unmatched=0, api_calls=2, elapsed_s=72.4, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
+## payments-retry: auto_hits=7/8, unmatched=1, api_calls=2, elapsed_s=51.1, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B31 (cross-file): Cross-file: discount.get_discount returns percentage 0-100, invoice treats it as fraction 0-1
+  UNMATCHED bench/payments_retry/webhook_client.py:35 [medium] The response .read() call has no size limit, making the application vulnerable to memory exhaustion from large responses.
+

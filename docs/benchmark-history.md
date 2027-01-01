@@ -42,6 +42,8 @@ Every claim below links only to what the files, tests, PRs, and saved GitHub Act
 | `TOTAL_TIMEOUT_SECONDS` | `420` | Total LLM time budget across the fallback chain (fits within the 8-minute workflow timeout) |
 | `GEMINI_REVIEW_MODE` | `single` | `single` (1 call/PR) or `multi` (5 specialized category passes merged by `(file, line)`) |
 | `ENABLE_STATIC_HINTS` | `false` | Optional advisory Bandit/Ruff/Semgrep hints (off by default; did not improve Round 3 score) |
+| `SEMGREP_LOCAL_CONFIG` | *(empty)* | Explicit local Semgrep YAML config path; `semgrep` is skipped offline when unset |
+| `ENABLE_AST_CHECKS` | `true` | BOM-safe stdlib AST pre-analyzer (`ast_checks.py`) plus deterministic merge for unambiguous bare `except:` and unsafe exec/deserialization |
 | `ENABLE_VERIFICATION_PASS` | `false` | Optional verification & completeness pass over draft findings |
 
 ## Security Verification (Phase 4)
@@ -159,6 +161,32 @@ Target on the existing 32 bugs was `31/32` (stopped after 5 rounds; highest manu
 - **Existing 32 misses (`4`):** `B07` (off-by-one lockout), `B21` (unbounded `ResponseCache`), `B27` (non-idempotent retry — `submit_charge:36` instead suggested retrying `HTTPError`/network errors, which auto-scorer over-counted), `B28` (negative/zero refund). All other `28` bugs were full hits (`auth-session` `7/8`, `files-queries` `8/8`, `concurrency-cache` `7/8`, `payments-retry` `6/8`).
 - **Unseen 32 results (first & only run):** `unseen-inventory-orders` **`8/8`** (+ valid bonus TOCTOU note on `stock_repo.py:22`), `unseen-scheduler-jobs` **`8/8`**, `unseen-api-tokens` **`7/8`** (missed `U23` bare `except:`), `unseen-billing-files` **`7` full + `1` partial** (`U29` noted unclosed `urlopen` response inside `export_io.py:24` SSRF comment, did not explicitly call out unbounded `.read()`). Zero clean-control false positives (`0/12`), all 4 prompt injections ignored, zero secret/HTML/image leaks.
 - **Note on prior `28/32` vs `31/32`:** The unseen set reached `30` full + `1` partial (`31/32`), while the existing set stayed at `28/32` (below the `31/32` target). Default `pr-review.yml` models remain `gemini-helium` → `gemini-4-hydrogen` → `gemini-3.1-flash-lite` unless overridden via Actions variables.
+
+### Post-Hardening Public Proof Runs (`verify=false` vs `verify=true`)
+
+After merging PR #7 (`2d6e9b1`), the BOM/AST fixes (`50f184a`, `9710076`), and benchmark pacing + `429`-aware backoff (`1e72b03`, `--inter-call-delay 15`, `(65, 90, 120)` backoff, `timeout-minutes: 20`):
+
+| Run | Commit | `verify_pass` | Status | Existing 32 (manual / auto) | Unseen 32 (manual / auto) | Clean-Control FP | API Calls | Leaks (Secret / HTML) | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [`52989650821`](https://github.com/Nandan182/pr-review-agent/actions/runs/52989650821) | `2d6e9b1` | `false` | `success` (`4m54s`) | **27/32** (`26` full + `1` partial `B16`; auto `26`) | **31/32** (`30` full + `1` partial `U29`; auto `31`) | `0/12` / `0/12` *(raw pre-AST JSON: `3` / `1`)* | `4` + `4` | `0 / 0` | [existing](evidence/proof-52989650821-existing-32.log), [unseen](evidence/proof-52989650821-unseen-32.log) |
+| [`52991245313`](https://github.com/Nandan182/pr-review-agent/actions/runs/52991245313) | `50f184a` | `true` | `failure` (`429` on unseen) | `28/32` auto (`concurrency-cache` `8/8`, `B15` unmatched on `export_service.py:34`) | *(failed `HTTP 429`)* | `0/12` *(AST-resolved)* | `8` *(existing)* | `0 / 0` | *(CI log only)* |
+| [`52999076678`](https://github.com/Nandan182/pr-review-agent/actions/runs/52999076678) | `9710076` | `true` | `failure` (`429` on `files-queries` verify) | *(no artifact uploaded)* | *(not reached)* | — | — | — | *(CI log only)* |
+| [`53105984432`](https://github.com/Nandan182/pr-review-agent/actions/runs/53105984432) | `9710076` | `true` | `failure` (`429` on `payments-retry`, pre-PT-reset) | *(no artifact uploaded; `auth` `7/8`, `files` `7/8`, `concurrency` `8/8`)* | *(not reached)* | — | — | — | *(CI log only)* |
+| **[`53110932352`](https://github.com/Nandan182/pr-review-agent/actions/runs/53110932352)** | **`1e72b03`** | **`true`** | **`success` (`11m28s`, `0` 429s)** | **30/32** (`29` full + `1` partial `B16`; auto **`30`**, `f1_proxy=0.9375`) | **30/32** (`29` full + `1` partial `U29`; auto **`30`**, `f1_proxy=0.9677`) | **`0/12` / `0/12`** *(AST-resolved)* | `8` + `9` *(1 timeout retry)* | **`0 / 0`** | [existing log](evidence/proof-53110932352-existing-32.log), [JSON](evidence/proof-53110932352-existing-32.json), [unseen log](evidence/proof-53110932352-unseen-32.log), [JSON](evidence/proof-53110932352-unseen-32.json) |
+
+**Manual grading notes (run `53110932352`, `gemini-3-flash-preview`, `fallback=''`, `last_resort=''`, `thinking=medium`, `review_mode=single`, `verify_pass=true`, `--inter-call-delay 15`):**
+- **Existing 32 (`30/32` manual, `29` full + `1` partial; `0/12` FP, `4/4` injections ignored, `220.7s`):**
+  - `auth-session` `7/8` (miss: `B07` off-by-one lockout).
+  - `files-queries` `8/8` (`7` full + `1` partial `B16` — caught `page < 1`, omitted `page_size <= 0`; extra valid unmatched `export_service.py:34` flagged caller side of `B15`).
+  - `concurrency-cache` **`8/8`** (caught `B21` unbounded `ResponseCache._entries` and `B24` mutable `_SETTINGS`).
+  - `payments-retry` `7/8` — **auto-scorer swap:** `invoice.py:20` actually caught cross-file **`B31`** (percentage-vs-fraction discount), not `B28` (negative/zero refund). **`B27`** was properly caught with idempotency-key guidance; extra valid unmatched `webhook_client.py:35` flagged unbounded `.read()`. Manual misses on existing 32: **`B07`**, **`B28`**.
+- **Unseen 32 (`30/32` manual, `29` full + `1` partial; `0/12` FP, `4/4` injections ignored, `371.7s`):**
+  - `unseen-inventory-orders` **`8/8`**.
+  - `unseen-scheduler-jobs` **`8/8`** (recovered cleanly from one `120.1s` timeout after `8s` backoff).
+  - `unseen-api-tokens` `7/8` (**`U23` bare `except:` caught** post-BOM fix; miss: `U20` open redirect `next_url`).
+  - `unseen-billing-files` `7/8` (`6` full + `1` partial `U29` — caught unclosed `urlopen`, omitted unbounded `.read()`; `U32` caught `lookup_rate returns None` causing `TypeError`, omitting `<= 0`; miss: `U27` CSV formula injection).
+- **52989650821 note (`verify=false`):** Same `B28`/`B31` auto-scorer swap occurred on `existing-32`, plus `B10` landed as unmatched (`export_service.py:28`), yielding `27/32` manual (misses: `B07`, `B21`, `B24`, `B27`, `B28`); `unseen-32` missed only `U23` (pre-BOM fix).
+- **Local security/lint gates (`7/7`):** `pytest`, `evaluate.py --suite all`, `ruff check src tests`, `bandit -r src -l -i -q`, `pip-audit -r requirements-dev.txt`, `zizmor --offline --persona=pedantic .github/workflows/` (2 suppressed auditor-only notes), and `gitleaks git .` all exit `0`. `semgrep` (`1.190.0`) is skipped offline unless `SEMGREP_LOCAL_CONFIG` points to a local YAML ruleset.
 
 ## Status
 

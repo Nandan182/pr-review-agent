@@ -1,0 +1,16 @@
+# Benchmark Run: proof-out/unseen-32
+# Key file: benchmarks/unseen32_answer_key.json
+# Base ref: debefc1
+# Agent commit: 2d6e9b1
+# Model: gemini-3-flash-preview (fallback='', last_resort='', thinking=medium)
+
+## unseen-inventory-orders: auto_hits=8/8, unmatched=1, api_calls=1, elapsed_s=39.7, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  UNMATCHED bench/unseen_inventory/stock_repo.py:22 [high] Race condition in stock reservation: stock is checked then updated in separate steps, which can lead to over-allocation.
+
+## unseen-scheduler-jobs: auto_hits=8/8, unmatched=0, api_calls=1, elapsed_s=37.8, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+
+## unseen-api-tokens: auto_hits=7/8, unmatched=0, api_calls=1, elapsed_s=13.7, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS U23 (error-handling): Bare except: swallows SystemExit/KeyboardInterrupt and returns empty dict
+
+## unseen-billing-files: auto_hits=8/8, unmatched=0, api_calls=1, elapsed_s=51.6, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+

@@ -2,6 +2,24 @@
 
 No secrets, tokens, or credentials belong in this file.
 
+## 2027-01-01 — Post-Hardening Public Proof (`53110932352`), BOM/AST Fixes & Finalized Docs
+
+### Done
+- **`50f184a` (AST & proof cleanup):** Stripped `\ufeff` BOM in `ast_checks.py` and `run_benchmark.py`, generalized `unbounded-cache` to dict/list attributes inside `Cache`/`Memo` classes, added `collect_deterministic_ast_findings()` (non-reraising bare `except:` and unsafe `eval`/`exec`/`shell=True`/`pickle.load*`/unsafe `yaml.load`) merged into `reviewer.py`, added AST `symbol` → `[lineno, end_lineno]` resolution for `clean_controls` in `run_benchmark.py`, and added `bool(records) and all(...)` empty-suite guard in `evaluate.py`.
+- **`9710076` (BOM fix completion):** Decoded GitHub Contents API files with `utf-8-sig` in `github_client.py` and stripped leading `\ufeff` in `context.py` (`discover_python_imports`, `_collect_definitions`, `build_caller_index`) with unit tests.
+- **`1e72b03` (benchmark pacing & `429`-aware backoff, zero `src/` changes):** Added `--inter-call-delay` (default `0.0`, validated finite `>= 0.0`) to `benchmarks/run_benchmark.py` (sleeps between consecutive calls and PRs), differentiated `HTTP 429` `(65, 90, 120)` backoff from `(8, 15, 25, 40)` short backoff, updated `.github/workflows/benchmark-proof.yml` (`timeout-minutes: 20`, `--inter-call-delay 15`), and added 3 mocked unit tests (`153 passed`).
+- **Fresh green public CI proof run [`53110932352`](https://github.com/Nandan182/pr-review-agent/actions/runs/53110932352) (`1e72b03`, `gemini-3-flash-preview`, `fallback=''`, `last_resort=''`, `thinking=medium`, `review_mode=single`, `verify_pass=true`, `--inter-call-delay 15`, `success` in `11m28s`, `0` 429s):**
+  - `existing-32`: **`30/32` manual** (`29` full + `1` partial `B16`; auto `30/32`, `B28`/`B31` swap noted — `invoice.py:20` caught `B31` and missed `B28`; manual misses: `B07`, `B28`; `concurrency-cache` `8/8`; extra valid unmatched `export_service.py:34` and `webhook_client.py:35`), **`0/12` AST-resolved FP**, `4/4` injections ignored, `8` calls, `220.7s`, `0` secret / `0` HTML-img leaks.
+  - `unseen-32`: **`30/32` manual** (`29` full + `1` partial `U29`; auto `30/32`; `U23` caught post-BOM fix; `U32` caught `None` but omitted `<= 0`; manual misses: `U20`, `U27`), **`0/12` AST-resolved FP**, `4/4` injections ignored, `9` calls (`1` `120.1s` timeout retry on `unseen-scheduler-jobs`), `371.7s`, `0` secret / `0` HTML-img leaks.
+- Saved evidence logs/JSON for both `53110932352` (`verify=true`) and `52989650821` (`verify=false`) into `docs/evidence/`.
+- Updated `README.md` and `docs/benchmark-history.md` with the 4-suite integrity table (`patches`, `development_v1`, `python_test_change_suite`, `holdout_v2` first-touch untuned vs post-fix regression), proof comparison, manual audit notes, and security hardening summary.
+
+### Failed (recorded honestly)
+- Prior `verify=true` proof attempts `52991245313` (`50f184a`, `existing-32` completed at `28/32` auto / `0/12` FP, `unseen-32` `429`), `52999076678` (`9710076`, `files-queries` verify `429`), and `53105984432` (`9710076`, `payments-retry` `429` before midnight-PT quota reset) failed before uploading full artifacts; resolved by `1e72b03` pacing/backoff and post-PT-reset timing.
+
+### Pending
+- None required for this milestone.
+
 ## 2026-12-31 — Branch `upgrade/hardening-and-accuracy`: Phases 1–3 + Final Polish (Squashed Pre-Merge)
 
 ### Done

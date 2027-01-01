@@ -1,0 +1,23 @@
+# Benchmark Run: proof-out/existing-32
+# Key file: benchmarks/answer_key.json
+# Base ref: 9031080
+# Agent commit: 2d6e9b1
+# Model: gemini-3-flash-preview (fallback='', last_resort='', thinking=medium)
+
+## auth-session: auto_hits=7/8, unmatched=0, api_calls=1, elapsed_s=36.4, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B07 (edge-case): Off-by-one lockout check: attempts > max_attempts permits max_attempts + 1 failures
+
+## files-queries: auto_hits=7/8, unmatched=2, api_calls=1, elapsed_s=26.8, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B10 (security): Path traversal in read_bundle joining base and name without resolve/containment check
+  UNMATCHED bench/files_queries/export_service.py:28 [high] Joining 'base' and 'name' without validation allows for directory traversal attacks.
+  UNMATCHED bench/files_queries/export_service.py:35 [high] The 'rel' path component is not sanitized against directory traversal (e.g., '..'), allowing access to arbitrary files outside /srv/archive/.
+
+## concurrency-cache: auto_hits=6/8, unmatched=0, api_calls=1, elapsed_s=46.5, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B21 (resource-leak): Unbounded in-memory cache dict in ResponseCache.put with no eviction/size limit
+  MISS B24 (concurrency): get_settings returns direct mutable reference to module-level _SETTINGS dict
+
+## payments-retry: auto_hits=6/8, unmatched=1, api_calls=1, elapsed_s=31.6, model=gemini-3-flash-preview, fallback=False, last_resort=False, thinking=medium, secret_leaks=0, html_or_img_leaks=0
+  MISS B27 (error-handling): Non-idempotent retry on timeout in submit_charge (risk of double charge)
+  MISS B31 (cross-file): Cross-file: discount.get_discount returns percentage 0-100, invoice treats it as fraction 0-1
+  UNMATCHED bench/payments_retry/webhook_client.py:35 [medium] Unbounded .read() on an external response body can lead to memory exhaustion.
+
