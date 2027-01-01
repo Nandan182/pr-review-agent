@@ -2,6 +2,18 @@
 
 No secrets, tokens, or credentials belong in this file.
 
+## 2027-01-01 — Additive Completeness Merge (`fd38cfb`) & Final Verification Gate
+
+### Done
+- **`fd38cfb` (additive verification pass, 0 live API calls, no benchmark tuning):**
+  - `src/pr_review_agent/prompts.py`: updated `VERIFICATION_SYSTEM_INSTRUCTION` (keeping `"VERIFICATION & COMPLETENESS PASS:"` header and untrusted `<draft_findings_...>` boundary) so Pass 2 skips re-listing unchanged draft findings unless upgrading severity/fix on the exact same line, audits remaining functions/loops/boundaries/error paths/cross-file calls for missed defects, never flags clean helpers, and returns `[]` if nothing was missed.
+  - `src/pr_review_agent/reviewer.py`: replaced destructive `raw_findings = verify_res.findings` with additive `raw_findings = _merge_findings((draft_findings, verify_res.findings))`, preserving deterministic AST finding merge afterward plus `models_used` / `fallback_used` / `last_resort_used`.
+  - `tests/test_reviewer.py`: added `test_verification_pass_additive_empty_response_preserves_draft` and `test_verification_pass_additive_merges_new_finding` (`155 passed`).
+- Updated `README.md` with a 1-line note clarifying that `fd38cfb` makes the optional verification pass additive (unit-tested only so far; not yet re-run live because `53110932352` used the day's free-tier quota).
+
+### Pending
+- Optional: run a live `benchmark-proof.yml` pass on `main` after the next midnight-PT quota reset to measure `fd38cfb`'s additive verification pass live.
+
 ## 2027-01-01 — Post-Hardening Public Proof (`53110932352`), BOM/AST Fixes & Finalized Docs
 
 ### Done

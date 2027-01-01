@@ -58,7 +58,7 @@ Requires Python 3.11+ (zero third-party runtime dependencies). Commands below we
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 
-# Run unit & security tests (confirmed: 153 passed)
+# Run unit & security tests (confirmed: 155 passed)
 .\.venv\Scripts\python.exe -m pytest -q --tb=short
 
 # PR Review Agent dry-run (skips cleanly with missing_gemini_api_key if unset; never posts)
@@ -127,6 +127,7 @@ Pure-static, zero-API-call runs from `.\.venv\Scripts\python.exe datasets/integr
 | **CI proof [`53110932352`](https://github.com/Nandan182/pr-review-agent/actions/runs/53110932352) (`1e72b03`) — Unseen 32** | `gemini-3-flash-preview` (`verify=true`, `15s` delay) | **30/32** (`93.8%`, 29 full + 1 partial `U29`; auto `30`) | **0/12** *(AST-resolved)* | **4/4** | [log](docs/evidence/proof-53110932352-unseen-32.log), [JSON](docs/evidence/proof-53110932352-unseen-32.json) |
 
 *\*Auto-scorer swapped `B28`/`B31` on `53110932352` (and `52989650821`): `invoice.py:20` actually caught cross-file `B31` (percentage-vs-fraction discount), not `B28` (negative/zero refund). `0` secret leaks and `0` HTML/image leaks in all runs above.*
+*Note: after `53110932352`, commit `fd38cfb` upgraded the optional verification pass (`ENABLE_VERIFICATION_PASS=true`) to an additive completeness merge (`_merge_findings`) so Pass 2 can never drop distinct Pass 1 findings (unit-tested only; not yet re-benchmarked live).*
 
 **Result limits:** small AI-written/synthetic patch sets, a single run per frozen commit, and one `60.1s` timeout error (`p13`) in the 21-patch LLM evaluation (and `p08` on `development_v1`). All labels in `python_test_change_suite` and `holdout_v2` were verified (`holdout_v2` post-fix is a regression set); labels in `development_v1` and the original 20 draft integrity patches remain `unverified`. `python_test_change_suite` had previously been run rules-only at `3458123` (`p01`–`p03`, `p10` inspected once during that diagnosis).
 
