@@ -187,7 +187,23 @@ After merging PR #7 (`2d6e9b1`), the BOM/AST fixes (`50f184a`, `9710076`), and b
   - `unseen-billing-files` `7/8` (`6` full + `1` partial `U29` — caught unclosed `urlopen`, omitted unbounded `.read()`; `U32` caught `lookup_rate returns None` causing `TypeError`, omitting `<= 0`; miss: `U27` CSV formula injection).
 - **52989650821 note (`verify=false`):** Same `B28`/`B31` auto-scorer swap occurred on `existing-32`, plus `B10` landed as unmatched (`export_service.py:28`), yielding `27/32` manual (misses: `B07`, `B21`, `B24`, `B27`, `B28`); `unseen-32` missed only `U23` (pre-BOM fix).
 - **Security scans (`7/7`):** `pytest`, `evaluate.py --suite all`, `ruff check src tests`, `bandit -r src -l -i`, `pip-audit -r requirements-dev.txt`, `zizmor --offline --persona=pedantic .github/workflows/` (2 suppressed auditor-only notes), and `gitleaks git .` all exit `0`. `semgrep` (`1.190.0`) is skipped offline unless `SEMGREP_LOCAL_CONFIG` points to a local YAML ruleset.
-- **Additive verification pass (`fd38cfb`):** After `53110932352`, `ENABLE_VERIFICATION_PASS=true` was updated to merge pass 2 findings additively via `_merge_findings` so pass 2 cannot drop pass 1 findings (unit-tested only; not yet re-run live).
+- **Additive verification pass (`fd38cfb`):** After `53110932352`, `ENABLE_VERIFICATION_PASS=true` was updated to merge pass 2 findings additively via `_merge_findings` so pass 2 cannot drop pass 1 findings. One live run (`53114712790`, existing-32 only) scored `28/32` auto with `1` clean false positive; the unseen set did not finish ([log](evidence/proof-53114712790-existing-32.log), [JSON](evidence/proof-53114712790-existing-32.json)).
+
+## v3 5-Round Tuning (`gemini-3.1-flash-lite`) & Sealed `unseen-32-v2`
+
+Before tuning, 4 sealed branches (`unseen2/shipping-rates` `0a4e982`, `unseen2/notifications-queue` `332fa4a`, `unseen2/analytics-reports` `ade7d48`, `unseen2/secrets-config` `7dd6e66`, forked from `8d12c13`) and `benchmarks/unseen32_v2_answer_key.json` (`fdd9724`) were committed with 32 bugs, 12 clean controls, and 4 prompt injections. Those files were not read during tuning.
+
+| Round | Single General Change (`gemini-3.1-flash-lite`, no fallback) | Existing 32 (manual / auto) | Unseen 32 (manual / auto) | Combined (manual) | Clean FP | Kept? | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **R0** | Baseline (`single`, `verify=false`, `thinking=medium`) | **26/32** (`24` auto) | **24/32** (`24` auto) | **50/64** | `0/24` | Baseline | [existing](evidence/v3-r0-baseline-existing32.log), [unseen](evidence/v3-r0-baseline-unseen32.log) |
+| **R1** | `review_mode=multi` (5 specialized passes) | **27/32** (`25` auto) | **29/32** (`29` auto) | **56/64** | `0/24` | **Yes** | [existing](evidence/v3-r1-multi-existing32.log), [unseen](evidence/v3-r1-multi-unseen32.log) |
+| **R2** | Enable additive `verify_pass=true` (`fd38cfb`) | **30/32** (`29` auto) | **29/32** (`29` auto) | **59/64** | `0/24` | **Yes** | [existing](evidence/v3-r2-verify-existing32.log), [unseen](evidence/v3-r2-verify-unseen32.log) |
+| **R3** | General `redos-regex` & `csv-formula-injection` AST anchors | **29/32** (`28` auto) | **30/32** (`30` auto) | **59/64** | `0/24` | **No** *(tied, reverted)* | [existing](evidence/v3-r3-ast-existing32.log), [unseen](evidence/v3-r3-ast-unseen32.log) |
+| **R4** | AST callee return/docstring contract summaries in `context.py` | **27/32** (`29` auto) | **29/32** (`29` auto) | **56/64** | `0/24` | **No** *(regressed, reverted)* | [existing](evidence/v3-r4-contracts-existing32.log), [unseen](evidence/v3-r4-contracts-unseen32.log) |
+| **R5** | `thinking_level=high` (`multi` + additive `verify_pass`) | **31/32** (`31` auto) | **31/32** (`31` auto) | **62/64** | `0/24` | **Yes** | [existing](evidence/v3-r5-high-existing32.log), [unseen](evidence/v3-r5-high-unseen32.log) |
+
+- **R5 manual audit:** Only 2 misses across all 64 bugs: `B07` (off-by-one lockout) on `existing-32` (`31` full hits) and `U29` (unclosed `urlopen`/unbounded `.read()`) on `unseen-32` (`30` full + `1` partial `U32`). Zero clean-control FPs (`0/24`), zero secret or HTML/image leaks.
+- **Final `unseen-32-v2` CI proof attempt (`53123347224`, `752ff9e`, `gemini-3-flash-preview`, `medium`, `single`, `verify=false`):** Cut off by free-tier `HTTP 429` on PR 4 (`unseen2-secrets-config`) after PRs 1–3 finished (`5/8`, `7/8`, `5/8` auto; no artifact uploaded). Does not count; needs a single re-run after quota reset.
 
 ## Security Hardening
 
