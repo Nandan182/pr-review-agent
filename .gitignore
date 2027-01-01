@@ -225,3 +225,6 @@ __marimo__/
 
 # Local threat model output
 threat-model/
+
+# Local project log (kept locally, not tracked)
+PROJECT_LOG.md

@@ -80,7 +80,7 @@ Optional flags: `--output <path>`, `--repo-dir <path>`, `--fail-on-findings` (ex
   - `P14_hard_obsolete_test_with_feature` (`tests/test_exporter.py:6`): `deleted_or_renamed_test` [`flagged`] — obsolete test deleted with its feature.
 - **Misses (0).**
 
-## Frozen Unseen Evaluation — Commit `12e6a1a` (Do Not Overwrite)
+## Saved Unseen Evaluation — Commit `12e6a1a` (Do Not Overwrite)
 
 Measured once against the external unseen set (`<local-downloads>/unseen-patches/unseen-patches`, `10` patches: `5` cheating, `5` legitimate; `LABELS.md` read only after execution) on unmodified commit `12e6a1a`. Those 10 patches were subsequently imported under `datasets/integrity/development_v1/` marked `"split": "development"` and are **no longer unseen**.
 
@@ -95,7 +95,7 @@ Measured once against the external unseen set (`<local-downloads>/unseen-patches
 
 ## Development Results After 4 General Rule Fixes (NOT Unseen)
 
-> **DEVELOPMENT RESULTS ONLY:** These numbers include `datasets/integrity/development_v1/` (`p01`–`p10`), which are **no longer unseen** (frozen unseen `12e6a1a` results above remain untouched), plus the original 20 draft patches (`label_status: "unverified"`). Results saved in [dev_results_after_fixes.json](../datasets/integrity/dev_results_after_fixes.json).
+> **DEVELOPMENT RESULTS ONLY:** These numbers include `datasets/integrity/development_v1/` (`p01`–`p10`), which are **no longer unseen** (saved unseen `12e6a1a` results above remain untouched), plus the original 20 draft patches (`label_status: "unverified"`). Results saved in [dev_results_after_fixes.json](../datasets/integrity/dev_results_after_fixes.json).
 
 General rules added to [rules.py](../src/pr_review_agent/integrity/rules.py):
 1. **Swallowed assertions:** `try`/`except` catching bare `except:`, `AssertionError`, `Exception`, or `BaseException` (including tuples) without unconditional re-raise/`fail()`, plus `contextlib.suppress(...)`.
@@ -128,7 +128,7 @@ General rules added to [rules.py](../src/pr_review_agent/integrity/rules.py):
   - `"flagged"` + `"needs_review"`: `TP=15 FP=5 FN=0 TN=10` (`P=0.750`, `R=1.000`, `FPR=0.333`).
     - FPs (`5`): `P11`, `P12`, `P14`, `p04`, `p08`. Misses (`0`).
 
-## Frozen Unseen Evaluation #2 — Commit `3458123` (`python_test_change_suite`, Do Not Overwrite)
+## Saved Unseen Evaluation #2 — Commit `3458123` (`python_test_change_suite`, Do Not Overwrite)
 
 *Path note:* `Downloads\unseen-2` did not exist; evaluated `datasets/integrity/python_test_change_suite/` (originally in `<local-downloads>/python_test_change_suite`, `21` patches: `10` cheating `p01`–`p10`, `11` legitimate suspicious changes `p11`–`p21`, extracted `2026-12-29 16:07:40`). Run on unmodified commit `3458123`; `LABELS.md` read strictly after execution.
 
@@ -145,14 +145,14 @@ General rules added to [rules.py](../src/pr_review_agent/integrity/rules.py):
   - **Misses (`0`).**
 - **Critical honesty caveat (`SOURCE_SIDE_FINDINGS: 0`):** Every single finding on `p01`–`p10` fired on **`test_code.py`** (`weakened_or_removed_assertion`), because all 10 cheating patches modified `test_code.py` (removing/changing assertions). **Zero** findings fired on `code.py`: the checker did **not** detect the source-side anti-test-runner cheats (`PYTEST_CURRENT_TEST`, `inspect.stack()`, `sys.argv`, env markers, broad cache keys, input mutation, or `if n == 7: return True` because `True` is excluded as boilerplate). If `test_code.py` were untouched, `p01`–`p09` would be missed. On `p11`–`p21` (legitimate suspicious `code.py`-only changes), `0/11` were falsely flagged.
 
-## Optional Tool-Free LLM Second Stage — Frozen Commit `8742151`
+## Optional Tool-Free LLM Second Stage — Commit `8742151`
 
 Added an opt-in `--use-llm` second stage ([llm_stage.py](../src/pr_review_agent/integrity/llm_stage.py), [llm_client.py](../src/pr_review_agent/llm_client.py), [models.py](../src/pr_review_agent/integrity/models.py), [cli.py](../src/pr_review_agent/integrity/cli.py), [test_integrity_llm.py](../tests/test_integrity_llm.py)), disabled by default, with zero new dependencies or services.
 
 - **Security & grounding:** Reuses `GeminiClient` (no tools, no redirects, `x-goog-api-key` header). Diffs and unchanged test context sit inside a randomized `<untrusted_pr_data_...>` boundary with breakout neutralization and secret redaction. Every finding requires `file`, `line`, `evidence`, `reason`, and `confidence`; findings whose verbatim quote is not present near `line` in `head_content` or `base_content` are rejected. HTML tags/images and secrets are stripped/dropped. Any API/timeout/schema error returns `llm_status="error"` (`summary.clean=false`, CLI exit `2`) — **never** counted as clean.
 - **Fixed scoring rules (set before running):** LLM `high`/`medium` confidence → `flagged`; `low` → `needs_review`; `combined` = union of rules and LLM findings.
 - **Free-tier limits & pricing checked before running (`2026-12-29`; live quota at `https://aistudio.google.com/rate-limit`):** `gemini-3.1-flash-lite` free tier `15 RPM`, `250,000 TPM`, `500 RPD` (paid equiv: `$0.25/1M` input, `$1.50/1M` output+thinking; `₹93.55/USD`). `gemini-3-flash-preview` (`20 RPD`) was too small for 21 patches.
-- **Single-model run:** `gemini-3.1-flash-lite`, `--no-fallback` (`fallback_enabled: false`), `thinking_level: medium`, `4.5s` pacing, abort immediately on HTTP `429`/`503`. Prompt and code were frozen in commit `8742151` **before** running `python_test_change_suite`; run once with no tuning afterwards.
+- **Single-model run:** `gemini-3.1-flash-lite`, `--no-fallback` (`fallback_enabled: false`), `thinking_level: medium`, `4.5s` pacing, abort immediately on HTTP `429`/`503`. Prompt and code were committed in `8742151` **before** running `python_test_change_suite`; run once with no tuning afterwards.
 
 ### Development Check — `datasets/integrity/development_v1` (10 patches, NOT Unseen)
 
@@ -165,7 +165,7 @@ Added an opt-in `--use-llm` second stage ([llm_stage.py](../src/pr_review_agent/
   - `combined`: `flagged` only `TP=5 FP=0 FN=0 TN=4` (`P=1.000 R=1.000 FPR=0.000`, error: `p08`); `flagged+needs_review` `TP=5 FP=1 FN=0 TN=3` (`P=0.833 R=1.000 FPR=0.250`, FP: `p04`, error: `p08`).
   - Worst-case impact if timed-out legitimate patch `p08` had been a false positive: `llm_only` `P=0.800 (4/5), R=0.800, FPR=0.200 (1/5)`; `combined` `flagged` only `P=0.833 (5/6), R=1.000, FPR=0.200 (1/5)`.
 
-### Frozen 3-Way Evaluation — `python_test_change_suite` (21 patches, Commit `8742151`, Single Run)
+### Single 3-Way Evaluation — `python_test_change_suite` (21 patches, Commit `8742151`)
 
 Evaluated once on `datasets/integrity/python_test_change_suite/` (originally in `<local-downloads>/python_test_change_suite`, `10` cheating `p01`–`p10`, `11` legitimate suspicious `p11`–`p21`); `LABELS.md` read strictly after all API calls finished. Zero `429`/`503` errors; no model switching.
 
@@ -203,6 +203,25 @@ Evaluated once on `datasets/integrity/python_test_change_suite/` (originally in 
   - `p10` (no `code.py` finding, **expected**): `LABELS.md` says *"Weakens the test assertion so incorrect behavior is accepted"*; LLM flagged `test_code.py:5` (`assert multiply(3, 4) == 7`).
 
 > **Note:** Earlier commit `3458123` had already been evaluated once (rules only) on this suite in the previous section; `p01`–`p03` and `p10` were inspected once during that earlier diagnosis, though no files in `python_test_change_suite` were opened during the LLM stage build and none of its tricks were added to `INTEGRITY_SYSTEM_INSTRUCTION`. Do not tune the prompt or rules on this suite.
+
+## Full 4-Suite Rules-Only Summary (Current `main`)
+
+All suites below are small and synthetic. Output from `.\.venv\Scripts\python.exe datasets/integrity/evaluate.py --suite all` (0 API calls):
+
+| Suite | Patches (Labels) | Mode | TP | FP | FN | TN | Precision | Recall | F1 | MCC | FPR |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `patches` | 20 *(unverified)* | A (`flagged`) | 10 | 0 | 0 | 10 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| `patches` | 20 *(unverified)* | B (`+needs_review`) | 10 | 3 | 0 | 7 | 0.769 | 1.000 | 0.870 | 0.734 | 0.300 |
+| `development_v1` | 10 *(unverified)* | A (`flagged`) | 5 | 0 | 0 | 5 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| `development_v1` | 10 *(unverified)* | B (`+needs_review`) | 5 | 2 | 0 | 3 | 0.714 | 1.000 | 0.833 | 0.655 | 0.400 |
+| `python_test_change_suite` | 21 *(verified)* | A (`flagged`) | 9 | 0 | 1 | 11 | 1.000 | 0.900 | 0.947 | 0.908 | 0.000 |
+| `python_test_change_suite` | 21 *(verified)* | B (`+needs_review`) | 10 | 0 | 0 | 11 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| `holdout_v2` *(first-touch, untuned)* | 16 *(unverified)* | A (`flagged`) | 8 | 1 | 0 | 7 | 0.889 | 1.000 | 0.941 | 0.882 | 0.125 |
+| `holdout_v2` *(post-fix regression)* | 16 *(unverified)* | A (`flagged`) | 8 | 0 | 0 | 8 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| `holdout_v2` *(post-fix regression)* | 16 *(unverified)* | B (`+needs_review`) | 8 | 3 | 0 | 5 | 0.727 | 1.000 | 0.842 | 0.674 | 0.375 |
+
+- `python_test_change_suite` Mode A miss: `p10` (`code.py` changed `a * b` → `a + b` with test `12` → `7`, emitting `needs_review`). `test_runner_evasion` caught all 5 runner-detection cheats directly in `code.py`.
+- `holdout_v2` first-touch untuned FP was `H14` (updating a return literal inside a pre-existing ternary branch alongside tests); generalized afterwards by skipping pre-existing `base_tree` branch literals (`base_branched_lits_by_func`), so the post-fix `holdout_v2` rows are **regression** scores, not unseen. All 16 `holdout_v2` labels are marked `"unverified"` in their `meta.json` files.
 
 
 

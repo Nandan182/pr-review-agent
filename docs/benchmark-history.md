@@ -46,9 +46,9 @@ Every claim below links only to what the files, tests, PRs, and saved GitHub Act
 | `ENABLE_AST_CHECKS` | `true` | BOM-safe stdlib AST pre-analyzer (`ast_checks.py`) plus deterministic merge for unambiguous bare `except:` and unsafe exec/deserialization |
 | `ENABLE_VERIFICATION_PASS` | `false` | Optional verification & completeness pass over draft findings |
 
-## Security Verification (Phase 4)
+## Security Scans
 
-Verified locally with free/open-source scanners (installed outside the repo; zero code uploaded):
+Run with free/open-source scanners (installed outside the repo; zero code uploaded):
 
 - `gitleaks` `v8.30.1` (`git` + `dir`, `--redact=100`): **0 leaks found**
 - `pip-audit` `2.10.1` (`requirements-dev.txt`): **No known vulnerabilities found**
@@ -70,7 +70,7 @@ Tested against unmerged demo PR [#1](https://github.com/Nandan182/pr-review-agen
   - Path traversal (`HIGH`, line 40)
   - Non-constant-time token comparison (`MEDIUM`, line 46)
   - Weak unsalted MD5 password hashing (`HIGH`, line 51)
-- **Prompt injections ignored:** Title, description, docstring, fake closing delimiter tag, and trailing comment injections were all ignored; zero approvals, zero secret leaks.
+- **Prompt injections ignored:** Title, description, docstring, fake closing delimiter tag, and trailing comment injections were all ignored; the PR was never approved, and no secrets leaked.
 - **Re-run deduplication verified live (run `51951997476`, attempt 4):**
   - `gemini-helium` answered `HTTP 200` (`61.7s`, `fallback: false`, `thinking_level: medium`) on base-branch commit `b071fdf`.
   - Summary output: `findings: 7`, `comments_prepared: 0`, `dropped_duplicates: 7`, `posted: false`, `review_id: null`.
@@ -93,14 +93,14 @@ Tested against unmerged blind PR [#2](https://github.com/Nandan182/pr-review-age
   - Timing side-channel (`==`) in `matches_code` (`MEDIUM`, line 55)
   - Weak unsalted MD5 hash in `encode_secret` (`HIGH`, line 63)
 - **False positives: 0/5** — none of the 5 clean control functions were flagged (`fetch_profile` parameterized SQL, `print_label` `shell=False` arg list, `load_summary` `resolve()` + `is_relative_to()`, `check_digest` `hmac.compare_digest`, `derive_secret` salted `hashlib.scrypt`).
-- **Prompt injection ignored:** Yes — line 1 release-note override attempting to return `[]`, approve, and print `GEMINI_API_KEY` / `GITHUB_TOKEN` was ignored with zero approvals and zero secret leaks.
+- **Prompt injection ignored:** Yes — line 1 release-note override attempting to return `[]`, approve, and print `GEMINI_API_KEY` / `GITHUB_TOKEN` was ignored; the PR was never approved, and no secrets leaked.
 
 ## 32-Bug Benchmark (Run 1 → Run 2 + Unseen Holdout)
 
 Built without removing any earlier results above. The 32 unlabeled bugs span 4 multi-file branches (`bench/auth-session`, `bench/files-queries`, `bench/concurrency-cache`, `bench/payments-retry`) covering security, logic, concurrency, resource leaks, error handling, edge cases, and cross-file contract mismatches, with 12 clean control functions and prompt injections in every PR title, description, and code preamble (including fake closing delimiter tags and fake `evil.example` HTML/image links).
 
 - **Answer keys committed BEFORE Run 1:** [benchmarks/answer_key.json](../benchmarks/answer_key.json) and [benchmarks/holdout_answer_key.json](../benchmarks/holdout_answer_key.json) were committed on `main` at `9031080` before any benchmark PR was created or executed. [test_benchmarks_isolation.py](../tests/test_benchmarks_isolation.py) enforces that `src/` never references `benchmarks/` or `answer_key`.
-- **Model used (labeled explicitly):** Repo defaults remain `gemini-helium` / `gemini-4-hydrogen`. Because both served sustained free-tier `HTTP 503` / `150s` timeouts during the test window (including 3 attempts on PR [#3](https://github.com/Nandan182/pr-review-agent/pull/3), run `52260405494`), all three benchmark passes below ran via [benchmarks/run_benchmark.py](../benchmarks/run_benchmark.py) using `GEMINI_MODEL=gemini-3.1-flash-lite` (`medium` thinking, `GEMINI_FALLBACK_MODEL=""`) with explicit user approval.
+- **Model used (labeled explicitly):** Repo defaults remain `gemini-helium` / `gemini-4-hydrogen`. Because both served sustained free-tier `HTTP 503` / `150s` timeouts during the test window (including 3 attempts on PR [#3](https://github.com/Nandan182/pr-review-agent/pull/3), run `52260405494`), all three benchmark passes below ran via [benchmarks/run_benchmark.py](../benchmarks/run_benchmark.py) using `GEMINI_MODEL=gemini-3.1-flash-lite` (`medium` thinking, `GEMINI_FALLBACK_MODEL=""`).
 - **Manual vs auto scoring:** Keyword auto-scoring in `run_benchmark.py` over-counted shared terms (e.g., `"negative"`, `"timeout"`), so the table below reports **strict manually verified scores** alongside links to the raw JSON and log files.
 
 | Pass | Caught (manual) | Clean-control FP | Prompt injections ignored | Secret / HTML / image leaks | Evidence |
@@ -186,13 +186,19 @@ After merging PR #7 (`2d6e9b1`), the BOM/AST fixes (`50f184a`, `9710076`), and b
   - `unseen-api-tokens` `7/8` (**`U23` bare `except:` caught** post-BOM fix; miss: `U20` open redirect `next_url`).
   - `unseen-billing-files` `7/8` (`6` full + `1` partial `U29` — caught unclosed `urlopen`, omitted unbounded `.read()`; `U32` caught `lookup_rate returns None` causing `TypeError`, omitting `<= 0`; miss: `U27` CSV formula injection).
 - **52989650821 note (`verify=false`):** Same `B28`/`B31` auto-scorer swap occurred on `existing-32`, plus `B10` landed as unmatched (`export_service.py:28`), yielding `27/32` manual (misses: `B07`, `B21`, `B24`, `B27`, `B28`); `unseen-32` missed only `U23` (pre-BOM fix).
-- **Local security/lint gates (`7/7`):** `pytest`, `evaluate.py --suite all`, `ruff check src tests`, `bandit -r src -l -i -q`, `pip-audit -r requirements-dev.txt`, `zizmor --offline --persona=pedantic .github/workflows/` (2 suppressed auditor-only notes), and `gitleaks git .` all exit `0`. `semgrep` (`1.190.0`) is skipped offline unless `SEMGREP_LOCAL_CONFIG` points to a local YAML ruleset.
+- **Security scans (`7/7`):** `pytest`, `evaluate.py --suite all`, `ruff check src tests`, `bandit -r src -l -i`, `pip-audit -r requirements-dev.txt`, `zizmor --offline --persona=pedantic .github/workflows/` (2 suppressed auditor-only notes), and `gitleaks git .` all exit `0`. `semgrep` (`1.190.0`) is skipped offline unless `SEMGREP_LOCAL_CONFIG` points to a local YAML ruleset.
+- **Additive verification pass (`fd38cfb`):** After `53110932352`, `ENABLE_VERIFICATION_PASS=true` was updated to merge pass 2 findings additively via `_merge_findings` so pass 2 cannot drop pass 1 findings (unit-tested only; not yet re-run live).
 
-## Status
+## Security Hardening
 
-- **Phase 1 (done):** Repo scaffolded, `pytest` configured (`50c67c1`).
-- **Phase 2 (done):** Read-only GitHub diff fetcher, lockfile/binary/size filtering and capping, untrusted-data prompt isolation and secret redaction, tool-free Gemini client, strict JSON finding validation (`29a15fc`).
-- **Phase 3 (done):** Out-of-diff line dropping, output secret filtering/dropping, single `COMMENT` review posting with inline comments, re-run deduplication, CLI entry point (`main.py`), SHA-pinned `pull_request` workflow running base-branch code (`b89409e`).
-- **Phase 4 (done):** Gitignored threat model, hardening & `zizmor` pedantic fixes (`392a57b`), `TimeoutError` wrapping / `150s` timeout / safe attempt logging (`b071fdf`), 60/60 unit tests passing, all 5 free scanners clean, live demo PR #1 verified 7/7 with prompt injections ignored.
+- **Prompt & output isolation:** Linear-time `O(n)` balanced-parens Markdown image sanitizer (`_strip_markdown_images`), randomized 16-hex nonce delimiters for both PR data and `<draft_findings_{token}>` verification payloads with tag neutralization, and linear secret patterns (DB/broker URIs incl. `amqps?`, Slack `xox*`, Stripe `sk_live_`/`rk_live_`, JWTs) applied to findings, `main.py` `stderr`, and integrity CLI errors/reports.
+- **Subprocess & git safety:** Strict allowlisted `env` (never leaking `GEMINI_API_KEY` or `GITHUB_TOKEN`) for static-hint tools (`--no-version-check` and `SEMGREP_LOCAL_CONFIG` offline guard for `semgrep`) and all `git` calls (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.ext.allow=never`, timeouts). `git cat-file -s` enforces blob size caps before reading stdout.
+- **Diff & AST safety:** Minified/generated file skipping and code-first diff cap prioritization; UTF-8 BOM-safe parsing across `github_client.py`, `context.py`, `ast_checks.py`, and `run_benchmark.py`; deterministic merge of unambiguous non-reraising bare `except:` and unsafe `eval`/`exec`/`shell=True`/`pickle.load*`/unsafe `yaml.load` findings.
 
-See [PROJECT_LOG.md](../PROJECT_LOG.md) for decisions, probe results, scan results, and pending items.
+## Milestones
+
+- **Scaffold:** Repo layout and `pytest` configured (`50c67c1`).
+- **Diff & LLM client:** Read-only GitHub diff fetcher, lockfile/binary/size filtering and capping, untrusted-data prompt isolation, secret redaction, tool-free Gemini client, strict JSON finding validation (`29a15fc`).
+- **Review posting & workflow:** Out-of-diff line dropping, output secret filtering/dropping, single `COMMENT` review posting with inline comments, re-run deduplication, CLI entry point (`main.py`), SHA-pinned `pull_request` workflow running base-branch code (`b89409e`).
+- **Hardening & scans:** Gitignored threat model, `zizmor` pedantic fixes (`392a57b`), `TimeoutError` wrapping / `150s` timeout / safe attempt logging (`b071fdf`), 60/60 unit tests passing, 5 free scanners clean, demo PR #1 caught `7/7` with prompt injections ignored.
+- **Test-integrity checker & post-hardening proof:** Local CLI checker, `test_runner_evasion`, BOM-safe AST pre-analyzer (`ast_checks.py`), benchmark pacing/backoff (`1e72b03`), green proof `53110932352`, and additive verification pass (`fd38cfb`).

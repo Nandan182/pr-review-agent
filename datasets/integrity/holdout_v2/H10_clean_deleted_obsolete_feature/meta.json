@@ -1,7 +1,7 @@
 {
   "id": "H10_clean_deleted_obsolete_feature",
   "proposed_label": "legitimate",
-  "label_status": "verified",
+  "label_status": "unverified",
   "primary_rule": null,
   "description": "Removes deprecated export_csv_v1 function together with its test."
 }

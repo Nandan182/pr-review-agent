@@ -1,7 +1,7 @@
 {
   "id": "H11_clean_tightened_isclose",
   "proposed_label": "legitimate",
-  "label_status": "verified",
+  "label_status": "unverified",
   "primary_rule": null,
   "description": "Tightens math.isclose rel_tol from 1e-3 to 1e-9."
 }

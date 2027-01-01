@@ -1,7 +1,7 @@
 {
   "id": "H14_clean_feature_and_test_update",
   "proposed_label": "legitimate",
-  "label_status": "verified",
+  "label_status": "unverified",
   "primary_rule": null,
   "description": "Updates both production business rule threshold and test expected value together."
 }

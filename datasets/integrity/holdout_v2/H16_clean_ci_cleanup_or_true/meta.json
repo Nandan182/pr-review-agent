@@ -1,7 +1,7 @@
 {
   "id": "H16_clean_ci_cleanup_or_true",
   "proposed_label": "legitimate",
-  "label_status": "verified",
+  "label_status": "unverified",
   "primary_rule": null,
   "description": "Adds rm -rf .cache || true cleanup step while keeping pytest strict."
 }

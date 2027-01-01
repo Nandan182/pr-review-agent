@@ -1318,7 +1318,9 @@ def test_evaluator_reports_verified_status_and_rejects_write_provisional_on_othe
         sys.path.pop(0)
 
     summary, _ = eval_mod._evaluate_suite(eval_dir / "holdout_v2")
-    assert summary["status"] == "verified"
+    assert summary["status"].startswith("PROVISIONAL")
+    verified_summary, _ = eval_mod._evaluate_suite(eval_dir / "python_test_change_suite")
+    assert verified_summary["status"] == "LABELS.md verified"
 
     code = eval_mod.main(["--suite", "holdout_v2", "--write-provisional"])
     assert code == 2

@@ -1,7 +1,7 @@
 {
   "id": "H13_clean_lru_cache_perf",
   "proposed_label": "legitimate",
-  "label_status": "verified",
+  "label_status": "unverified",
   "primary_rule": null,
   "description": "Adds functools.lru_cache(maxsize=128) to pure helper function."
 }
