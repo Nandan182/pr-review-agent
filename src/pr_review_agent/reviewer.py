@@ -449,6 +449,7 @@ def review_pull_request(
     models_seen = list(models_tuple)
 
     if config.enable_verification_pass and raw_findings and _supports_system_instruction(llm.review):
+        draft_findings = raw_findings
         candidate_dicts = [
             {
                 "file": f.file,
@@ -457,7 +458,7 @@ def review_pull_request(
                 "issue": f.issue,
                 "fix": f.fix,
             }
-            for f in raw_findings
+            for f in draft_findings
         ]
         verify_prompt = build_verification_prompt(
             prompt,
@@ -468,7 +469,7 @@ def review_pull_request(
             verify_prompt,
             system_instruction=VERIFICATION_SYSTEM_INSTRUCTION,
         )
-        raw_findings = verify_res.findings
+        raw_findings = _merge_findings((draft_findings, verify_res.findings))
         if verify_res.model_used:
             model_used = verify_res.model_used
             _record_model(models_seen, verify_res.model_used)

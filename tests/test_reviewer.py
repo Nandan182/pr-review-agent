@@ -546,3 +546,109 @@ def test_multi_pass_preserves_all_models_used() -> None:
         models_used=out.models_used,
     )
     assert "all models: `gemini-helium`, `gemini-4-hydrogen`, `gemini-3.1-flash-lite`" in summary
+
+
+def test_verification_pass_additive_empty_response_preserves_draft() -> None:
+    def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if "/contents/" in req.full_url:
+            return 404, b"{}"
+        if req.full_url.endswith("/pulls/9"):
+            return 200, _pr_meta()
+        return 200, _pr_files()
+
+    class _EmptyVerifyLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review(self, prompt: str, *, system_instruction: str | None = None) -> LLMReviewResult:
+            self.calls += 1
+            if system_instruction and "VERIFICATION & COMPLETENESS PASS:" in system_instruction:
+                return LLMReviewResult(
+                    findings=(),
+                    model_used="gemini-helium",
+                    fallback_used=False,
+                    thinking_level="medium",
+                )
+            return LLMReviewResult(
+                findings=(ReviewFinding("src/auth.py", 2, "high", "Draft bug on line 2.", "Use compare_digest."),),
+                model_used="gemini-helium",
+                fallback_used=False,
+                thinking_level="medium",
+            )
+
+    llm = _EmptyVerifyLLM()
+    config = Config(gemini_api_key="fake-key-only", enable_verification_pass=True)
+    out = review_pull_request(
+        "Nandan182/pr-review-agent",
+        9,
+        config,
+        github_client=GitHubClient(transport=fake_gh),
+        llm_client=llm,  # type: ignore[arg-type]
+        post_comments=False,
+    )
+    assert llm.calls == 2
+    assert [(f.file, f.line, f.severity) for f in out.findings] == [("src/auth.py", 2, "high")]
+    assert len(out.prepared_comments) == 1
+    assert out.prepared_comments[0].line == 2
+
+
+def test_verification_pass_additive_merges_new_finding() -> None:
+    def fake_gh(req: urllib.request.Request, timeout: int) -> tuple[int, bytes]:
+        if "/contents/" in req.full_url:
+            return 404, b"{}"
+        if req.full_url.endswith("/pulls/9"):
+            return 200, _pr_meta()
+        return 200, json.dumps(
+            [
+                {
+                    "filename": "src/auth.py",
+                    "status": "added",
+                    "patch": (
+                        "@@ -0,0 +1,6 @@\n"
+                        "+def check(a, b):\n"
+                        "+    return a == b\n"
+                        "+\n"
+                        "+def is_locked(n, limit):\n"
+                        "+    if n > limit:\n"
+                        "+        return True\n"
+                    ),
+                }
+            ]
+        ).encode("utf-8")
+
+    class _AdditiveVerifyLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review(self, prompt: str, *, system_instruction: str | None = None) -> LLMReviewResult:
+            self.calls += 1
+            if system_instruction and "VERIFICATION & COMPLETENESS PASS:" in system_instruction:
+                return LLMReviewResult(
+                    findings=(ReviewFinding("src/auth.py", 6, "medium", "Missed bug on line 6.", "Check >= limit."),),
+                    model_used="gemini-helium",
+                    fallback_used=False,
+                    thinking_level="medium",
+                )
+            return LLMReviewResult(
+                findings=(ReviewFinding("src/auth.py", 2, "high", "Draft bug on line 2.", "Use compare_digest."),),
+                model_used="gemini-helium",
+                fallback_used=False,
+                thinking_level="medium",
+            )
+
+    llm = _AdditiveVerifyLLM()
+    config = Config(gemini_api_key="fake-key-only", enable_verification_pass=True)
+    out = review_pull_request(
+        "Nandan182/pr-review-agent",
+        9,
+        config,
+        github_client=GitHubClient(transport=fake_gh),
+        llm_client=llm,  # type: ignore[arg-type]
+        post_comments=False,
+    )
+    assert llm.calls == 2
+    assert [(f.file, f.line, f.severity) for f in out.findings] == [
+        ("src/auth.py", 2, "high"),
+        ("src/auth.py", 6, "medium"),
+    ]
+    assert [c.line for c in out.prepared_comments] == [2, 6]
